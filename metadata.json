@@ -1,0 +1,6 @@
+{
+  "name": "OBA V2",
+  "description": "Futuristic 3D third-person sci-fi world and tactical shooter for Android landscape devices.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
