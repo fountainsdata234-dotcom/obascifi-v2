@@ -48,7 +48,11 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -87,6 +91,7 @@ import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
 import com.example.ui.theme.TitaniumBorder
+import kotlin.math.roundToInt
 
 @Composable
 fun DeployScreen(
@@ -102,6 +107,10 @@ fun DeployScreen(
     onSelectQuality: (GraphicsQuality) -> Unit,
     onSelectTimePreset: (TimePreset) -> Unit,
     onSelectWeather: (WeatherMode) -> Unit,
+    onSoundEnabledChange: (Boolean) -> Unit = {},
+    onSfxVolumeChange: (Float) -> Unit = {},
+    onPlayUiClick: () -> Unit = {},
+    onPlayUiBack: () -> Unit = {},
     onOpenHudEditor: () -> Unit,
     onDeploy: () -> Unit
 ) {
@@ -109,6 +118,7 @@ fun DeployScreen(
     var showSettingsModal by remember { mutableStateOf(false) }
 
     BackHandler(enabled = showMissionModal || showSettingsModal) {
+        onPlayUiBack()
         showMissionModal = false
         showSettingsModal = false
     }
@@ -233,7 +243,10 @@ fun DeployScreen(
                         border = BorderStroke(1.dp, TitaniumBorder)
                     ) {
                         IconButton(
-                            onClick = { showSettingsModal = true },
+                            onClick = {
+                                onPlayUiClick()
+                                showSettingsModal = true
+                            },
                             modifier = Modifier.testTag("lobby_settings_button")
                         ) {
                             Icon(
@@ -278,13 +291,27 @@ fun DeployScreen(
                                     label = if (skin == OperativeSkin.CYBER) "CYBER" else "RANGER",
                                     selected = settings.operativeSkin == skin,
                                     accent = TacticalCyan,
-                                    onClick = { onSelectSkin(skin) },
+                                    onClick = {
+                                        onPlayUiClick()
+                                        onSelectSkin(skin)
+                                    },
                                     modifier = Modifier
                                         .weight(1f)
                                         .testTag("skin_${skin.name.lowercase()}")
                                 )
                             }
                         }
+                        Text(
+                            text = if (settings.operativeSkin == OperativeSkin.CYBER) {
+                                "Cyber Vanguard · Plasma & Carbine"
+                            } else {
+                                "Tactical Ranger · Combat Ops"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TacticalCyan.copy(alpha = 0.85f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                 }
 
@@ -310,7 +337,10 @@ fun DeployScreen(
                                     modifier = Modifier
                                         .height(48.dp)
                                         .clip(RoundedCornerShape(8.dp))
-                                        .clickable { onSelectLobbyFocus(zone) }
+                                        .clickable {
+                                            onPlayUiClick()
+                                            onSelectLobbyFocus(zone)
+                                        }
                                         .testTag("lab_focus_${zone.name.lowercase()}"),
                                     shape = RoundedCornerShape(8.dp),
                                     color = if (active) TacticalCyan.copy(alpha = 0.22f) else Color.Transparent,
@@ -368,7 +398,10 @@ fun DeployScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(12.dp))
-                            .clickable { showMissionModal = true }
+                            .clickable {
+                                onPlayUiClick()
+                                showMissionModal = true
+                            }
                             .testTag("mission_selector_button"),
                         shape = RoundedCornerShape(12.dp),
                         color = SlateGlass.copy(alpha = 0.88f),
@@ -459,9 +492,18 @@ fun DeployScreen(
         ) {
             MissionAndSectorModal(
                 settings = settings,
-                onSelectGameMode = onSelectGameMode,
-                onSelectSector = onSelectSector,
-                onDismiss = { showMissionModal = false }
+                onSelectGameMode = {
+                    onPlayUiClick()
+                    onSelectGameMode(it)
+                },
+                onSelectSector = {
+                    onPlayUiClick()
+                    onSelectSector(it)
+                },
+                onDismiss = {
+                    onPlayUiBack()
+                    showMissionModal = false
+                }
             )
         }
 
@@ -473,16 +515,40 @@ fun DeployScreen(
         ) {
             LobbySettingsModal(
                 settings = settings,
-                onSelectDifficulty = onSelectDifficulty,
-                onSelectBotCount = onSelectBotCount,
-                onSelectQuality = onSelectQuality,
-                onSelectTimePreset = onSelectTimePreset,
-                onSelectWeather = onSelectWeather,
+                onSelectDifficulty = {
+                    onPlayUiClick()
+                    onSelectDifficulty(it)
+                },
+                onSelectBotCount = {
+                    onPlayUiClick()
+                    onSelectBotCount(it)
+                },
+                onSelectQuality = {
+                    onPlayUiClick()
+                    onSelectQuality(it)
+                },
+                onSelectTimePreset = {
+                    onPlayUiClick()
+                    onSelectTimePreset(it)
+                },
+                onSelectWeather = {
+                    onPlayUiClick()
+                    onSelectWeather(it)
+                },
+                onSoundEnabledChange = {
+                    onPlayUiClick()
+                    onSoundEnabledChange(it)
+                },
+                onSfxVolumeChange = onSfxVolumeChange,
                 onOpenHudEditor = {
+                    onPlayUiClick()
                     showSettingsModal = false
                     onOpenHudEditor()
                 },
-                onDismiss = { showSettingsModal = false }
+                onDismiss = {
+                    onPlayUiBack()
+                    showSettingsModal = false
+                }
             )
         }
     }
@@ -687,6 +753,8 @@ private fun LobbySettingsModal(
     onSelectQuality: (GraphicsQuality) -> Unit,
     onSelectTimePreset: (TimePreset) -> Unit,
     onSelectWeather: (WeatherMode) -> Unit,
+    onSoundEnabledChange: (Boolean) -> Unit,
+    onSfxVolumeChange: (Float) -> Unit,
     onOpenHudEditor: () -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -808,6 +876,49 @@ private fun LobbySettingsModal(
                                 modifier = Modifier
                                     .weight(1f)
                                     .testTag("weather_${weather.name.lowercase()}")
+                            )
+                        }
+                    }
+
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("SOUND & AUDIO", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+                            Switch(
+                                checked = settings.soundEnabled,
+                                onCheckedChange = onSoundEnabledChange,
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = ObsidianVoid,
+                                    checkedTrackColor = TacticalCyan
+                                ),
+                                modifier = Modifier.testTag("lobby_sfx_toggle")
+                            )
+                        }
+                        if (settings.soundEnabled) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("SFX VOLUME", style = MaterialTheme.typography.labelSmall, color = TextMuted)
+                                Text(
+                                    "${(settings.sfxVolume * 100f).roundToInt()}%",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = TacticalCyan
+                                )
+                            }
+                            Slider(
+                                value = settings.sfxVolume,
+                                onValueChange = onSfxVolumeChange,
+                                valueRange = 0f..1f,
+                                colors = SliderDefaults.colors(
+                                    thumbColor = TacticalCyan,
+                                    activeTrackColor = TacticalCyan
+                                ),
+                                modifier = Modifier.testTag("lobby_sfx_volume_slider")
                             )
                         }
                     }

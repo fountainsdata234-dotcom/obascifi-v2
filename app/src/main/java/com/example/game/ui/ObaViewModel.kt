@@ -3,6 +3,7 @@ package com.example.game.ui
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.game.audio.GameAudioManager
 import com.example.game.data.SettingsRepository
 import com.example.game.engine.WorldSimulation
 import com.example.game.model.BotDifficulty
@@ -14,7 +15,6 @@ import com.example.game.model.HudControlPlacement
 import com.example.game.model.HudElementId
 import com.example.game.model.HudState
 import com.example.game.model.LobbyZoneFocus
-import com.example.game.model.MatchPhase
 import com.example.game.model.MatchResultSummary
 import com.example.game.model.OperativeSkin
 import com.example.game.model.TimePreset
@@ -31,6 +31,7 @@ import kotlinx.coroutines.launch
 class ObaViewModel(application: Application) : AndroidViewModel(application) {
 
     private val repository = SettingsRepository(application)
+    private val audioManager = GameAudioManager(application)
     val simulation = WorldSimulation()
 
     private val _screenState = MutableStateFlow(GameScreenState.DEPLOY)
@@ -51,16 +52,14 @@ class ObaViewModel(application: Application) : AndroidViewModel(application) {
     init {
         viewModelScope.launch {
             val saved = repository.settingsFlow.first()
-            _settings.value = saved
-            simulation.settings = saved
+            applySettingsState(saved)
             if (_screenState.value == GameScreenState.DEPLOY) {
                 simulation.syncLobbyPreviewPosition()
             }
         }
         viewModelScope.launch {
             repository.settingsFlow.collect { updated ->
-                _settings.value = updated
-                simulation.settings = updated
+                applySettingsState(updated)
             }
         }
         simulation.onMatchFinished = { summary ->
@@ -68,20 +67,44 @@ class ObaViewModel(application: Application) : AndroidViewModel(application) {
                 repository.recordBestScore(summary.playerScore)
                 _matchResult.value = summary
                 _screenState.value = GameScreenState.RESULTS
+                audioManager.playUiConfirm()
             }
         }
+        simulation.onPlayerFired = { weapon -> audioManager.playWeaponShot(weapon) }
+        simulation.onBotFired = { dist -> audioManager.playBotShot(dist) }
+        simulation.onReloadStarted = { weapon -> audioManager.playReload(weapon) }
+        simulation.onEmptyClick = { audioManager.playEmptyClick() }
+        simulation.onWeaponSwitched = { audioManager.playWeaponSwitch() }
+        simulation.onGrenadeThrown = { dist -> audioManager.playGrenadeThrow(dist) }
+        simulation.onExplosion = { dist, heavy -> audioManager.playExplosion(dist, heavy) }
+        simulation.onEnemyHit = { isArmor -> audioManager.playHitConfirm(isArmor) }
+        simulation.onPlayerDamaged = { audioManager.playPlayerDamaged() }
+        simulation.onFootstep = { isSprint -> audioManager.playFootstep(isSprint) }
     }
+
+    private fun applySettingsState(next: GameSettings) {
+        _settings.value = next
+        simulation.settings = next
+        audioManager.enabled = next.soundEnabled
+        audioManager.masterVolume = next.sfxVolume
+    }
+
+    fun playUiClick() = audioManager.playUiClick()
+    fun playUiConfirm() = audioManager.playUiConfirm()
+    fun playUiBack() = audioManager.playUiBack()
 
     fun onHudSnapshot(snapshot: HudState) {
         _hudState.value = snapshot
     }
 
     fun selectLobbyFocus(focus: LobbyZoneFocus) {
+        audioManager.playUiClick()
         _lobbyFocus.value = focus
         simulation.setLobbyFocusZone(focus)
     }
 
     fun selectSector(sector: WorldSector) {
+        audioManager.playUiClick()
         updateSettings { it.copy(selectedSector = sector) }
         if (_screenState.value == GameScreenState.DEPLOY) {
             simulation.syncLobbyPreviewPosition()
@@ -89,14 +112,17 @@ class ObaViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun selectGameMode(mode: GameMode) {
+        audioManager.playUiClick()
         updateSettings { it.copy(gameMode = mode) }
     }
 
     fun selectBotCount(count: Int) {
+        audioManager.playUiClick()
         updateSettings { it.copy(botCount = count.coerceIn(4, 14)) }
     }
 
     fun setTrainingMovingTargets(moving: Boolean) {
+        audioManager.playUiClick()
         updateSettings { updated ->
             val next = updated.copy(trainingMovingTargets = moving)
             for (b in simulation.bots) {
@@ -107,22 +133,27 @@ class ObaViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun selectOperativeSkin(skin: OperativeSkin) {
+        audioManager.playWeaponSwitch()
         updateSettings { it.copy(operativeSkin = skin) }
     }
 
     fun selectDifficulty(difficulty: BotDifficulty) {
+        audioManager.playUiClick()
         updateSettings { it.copy(difficulty = difficulty) }
     }
 
     fun selectQuality(quality: GraphicsQuality) {
+        audioManager.playUiClick()
         updateSettings { it.copy(quality = quality) }
     }
 
     fun selectTimePreset(preset: TimePreset) {
+        audioManager.playUiClick()
         updateSettings { it.copy(timePreset = preset) }
     }
 
     fun selectWeather(weather: WeatherMode) {
+        audioManager.playUiClick()
         updateSettings { it.copy(weatherMode = weather) }
     }
 
@@ -131,22 +162,36 @@ class ObaViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setHapticsEnabled(enabled: Boolean) {
+        audioManager.playUiClick()
         updateSettings { it.copy(hapticsEnabled = enabled) }
     }
 
+    fun setSoundEnabled(enabled: Boolean) {
+        updateSettings { it.copy(soundEnabled = enabled) }
+        if (enabled) audioManager.playUiConfirm()
+    }
+
+    fun setSfxVolume(volume: Float) {
+        updateSettings { it.copy(sfxVolume = volume.coerceIn(0f, 1f)) }
+    }
+
     fun setInvertY(invert: Boolean) {
+        audioManager.playUiClick()
         updateSettings { it.copy(invertY = invert) }
     }
 
     fun saveHudLayout(layout: Map<HudElementId, HudControlPlacement>) {
+        audioManager.playUiConfirm()
         updateSettings { it.copy(hudLayout = layout.toMap()) }
     }
 
     fun resetHudLayout() {
+        audioManager.playUiBack()
         updateSettings { it.copy(hudLayout = defaultHudLayout()) }
     }
 
     fun deploy() {
+        audioManager.playUiConfirm()
         val current = _settings.value
         _matchResult.value = null
         simulation.deployToSector(current.selectedSector, current)
@@ -155,6 +200,7 @@ class ObaViewModel(application: Application) : AndroidViewModel(application) {
 
     fun pauseGame() {
         if (_screenState.value == GameScreenState.PLAYING) {
+            audioManager.playUiBack()
             simulation.isPaused = true
             _screenState.value = GameScreenState.PAUSED
         }
@@ -162,6 +208,7 @@ class ObaViewModel(application: Application) : AndroidViewModel(application) {
 
     fun resumeGame() {
         if (_screenState.value == GameScreenState.PAUSED) {
+            audioManager.playUiConfirm()
             simulation.isPaused = false
             _screenState.value = GameScreenState.PLAYING
         }
@@ -172,6 +219,7 @@ class ObaViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun returnToSectorSelect() {
+        audioManager.playUiBack()
         simulation.enterLobby()
         _lobbyFocus.value = LobbyZoneFocus.OPERATIVE
         _screenState.value = GameScreenState.DEPLOY
@@ -186,10 +234,12 @@ class ObaViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun toggleAim() {
+        audioManager.playUiClick()
         simulation.input.aiming = !simulation.input.aiming
     }
 
     fun toggleCrouch() {
+        audioManager.playUiClick()
         simulation.input.crouching = !simulation.input.crouching
     }
 
@@ -199,10 +249,14 @@ class ObaViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun updateSettings(transform: (GameSettings) -> GameSettings) {
         val next = transform(_settings.value)
-        _settings.value = next
-        simulation.settings = next
+        applySettingsState(next)
         viewModelScope.launch {
             repository.updateSettings(transform)
         }
+    }
+
+    override fun onCleared() {
+        audioManager.release()
+        super.onCleared()
     }
 }

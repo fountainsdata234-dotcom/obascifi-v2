@@ -310,12 +310,21 @@ fun CombatHudOverlay(
                             color = SlateGlass,
                             border = BorderStroke(1.dp, TitaniumBorder)
                         ) {
-                            Text(
-                                text = if (hud.isReloading) "RLD" else "${hud.ammo}/${hud.maxAmmo}",
-                                style = MaterialTheme.typography.titleMedium,
-                                color = if (hud.ammo <= 4 && !hud.isReloading) SolarAmber else TextPrimary,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
-                            )
+                            Column(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                horizontalAlignment = Alignment.End
+                            ) {
+                                Text(
+                                    text = hud.currentWeapon.displayName.uppercase(),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = TacticalCyan
+                                )
+                                Text(
+                                    text = if (hud.isReloading) "RELOAD" else "${hud.ammo}/${hud.maxAmmo}",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = if (hud.ammo <= 4 && !hud.isReloading) SolarAmber else TextPrimary
+                                )
+                            }
                         }
                     }
 
@@ -343,22 +352,52 @@ fun CombatHudOverlay(
 
                     // 9. GRENADE_BUTTON
                     val grenadeSize = (48.dp * placement(HudElementId.GRENADE_BUTTON).scale).coerceAtLeast(48.dp)
-                    Surface(
+                    val hasGrenade = hud.grenadesRemaining > 0
+                    val grenadeReady = hasGrenade && hud.grenadeCooldownProgress >= 0.99f
+                    Box(
                         modifier = Modifier
                             .size(grenadeSize)
                             .clip(CircleShape)
+                            .background(SlateGlass)
                             .clickable(onClick = onThrowGrenade)
                             .testTag("grenade_button"),
-                        shape = CircleShape,
-                        color = SlateGlass,
-                        border = BorderStroke(1.dp, TitaniumBorder)
+                        contentAlignment = Alignment.Center
                     ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.Filled.Whatshot,
-                                contentDescription = "Throw grenade",
-                                tint = SolarAmber,
-                                modifier = Modifier.size(22.dp)
+                        Canvas(modifier = Modifier.fillMaxSize()) {
+                            drawCircle(
+                                color = if (grenadeReady) SolarAmber.copy(alpha = 0.65f) else TitaniumBorder,
+                                style = Stroke(width = 1.5.dp.toPx())
+                            )
+                            if (hasGrenade && hud.grenadeCooldownProgress < 0.99f) {
+                                drawArc(
+                                    color = SolarAmber,
+                                    startAngle = -90f,
+                                    sweepAngle = 360f * hud.grenadeCooldownProgress.coerceIn(0f, 1f),
+                                    useCenter = false,
+                                    style = Stroke(width = 2.8.dp.toPx(), cap = StrokeCap.Round)
+                                )
+                            }
+                        }
+                        Icon(
+                            imageVector = Icons.Filled.Whatshot,
+                            contentDescription = "Throw grenade",
+                            tint = if (hasGrenade) SolarAmber else TextSecondary.copy(alpha = 0.55f),
+                            modifier = Modifier.size(22.dp)
+                        )
+                        Surface(
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .padding(2.dp),
+                            shape = CircleShape,
+                            color = ObsidianVoid.copy(alpha = 0.92f),
+                            border = BorderStroke(1.dp, if (hasGrenade) SolarAmber else TitaniumBorder)
+                        ) {
+                            Text(
+                                text = hud.grenadesRemaining.toString(),
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = if (hasGrenade) SolarAmber else TextSecondary,
+                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
                             )
                         }
                     }
@@ -729,12 +768,16 @@ private fun CrosshairReticle(hud: HudState, modifier: Modifier = Modifier) {
         drawLine(color, Offset(c.x, c.y + gap), Offset(c.x, c.y + gap + len), stroke)
 
         if (hud.hitMarkerAlpha > 0.05f) {
-            val hmColor = SolarAmber.copy(alpha = hud.hitMarkerAlpha)
-            val d1 = 4.dp.toPx(); val d2 = 10.dp.toPx()
-            drawLine(hmColor, Offset(c.x - d2, c.y - d2), Offset(c.x - d1, c.y - d1), 2.2.dp.toPx())
-            drawLine(hmColor, Offset(c.x + d1, c.y - d1), Offset(c.x + d2, c.y - d2), 2.2.dp.toPx())
-            drawLine(hmColor, Offset(c.x - d2, c.y + d2), Offset(c.x - d1, c.y + d1), 2.2.dp.toPx())
-            drawLine(hmColor, Offset(c.x + d1, c.y + d1), Offset(c.x + d2, c.y + d2), 2.2.dp.toPx())
+            val hmColor = if (hud.hitMarkerAlpha > 0.65f) {
+                CrimsonThreat.copy(alpha = hud.hitMarkerAlpha)
+            } else {
+                SolarAmber.copy(alpha = hud.hitMarkerAlpha)
+            }
+            val d1 = 4.dp.toPx(); val d2 = (10f + 3f * hud.hitMarkerAlpha).dp.toPx()
+            drawLine(hmColor, Offset(c.x - d2, c.y - d2), Offset(c.x - d1, c.y - d1), 2.4.dp.toPx())
+            drawLine(hmColor, Offset(c.x + d1, c.y - d1), Offset(c.x + d2, c.y - d2), 2.4.dp.toPx())
+            drawLine(hmColor, Offset(c.x - d2, c.y + d2), Offset(c.x - d1, c.y + d1), 2.4.dp.toPx())
+            drawLine(hmColor, Offset(c.x + d1, c.y + d1), Offset(c.x + d2, c.y + d2), 2.4.dp.toPx())
         }
 
         if (hud.isReloading) {

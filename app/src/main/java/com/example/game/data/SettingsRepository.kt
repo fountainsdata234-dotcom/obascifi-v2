@@ -40,6 +40,8 @@ class SettingsRepository(private val context: Context) {
         val SENSITIVITY = floatPreferencesKey("sensitivity")
         val INVERT_Y = booleanPreferencesKey("invert_y")
         val HAPTICS = booleanPreferencesKey("haptics")
+        val SOUND_ENABLED = booleanPreferencesKey("sound_enabled")
+        val SFX_VOLUME = floatPreferencesKey("sfx_volume")
         val BEST_SCORE = intPreferencesKey("best_score")
         val HUD_LAYOUT = stringPreferencesKey("hud_layout")
     }
@@ -64,6 +66,8 @@ class SettingsRepository(private val context: Context) {
             prefs[Keys.SENSITIVITY] = updated.lookSensitivity
             prefs[Keys.INVERT_Y] = updated.invertY
             prefs[Keys.HAPTICS] = updated.hapticsEnabled
+            prefs[Keys.SOUND_ENABLED] = updated.soundEnabled
+            prefs[Keys.SFX_VOLUME] = updated.sfxVolume.coerceIn(0f, 1f)
             prefs[Keys.BEST_SCORE] = updated.bestScore
             prefs[Keys.HUD_LAYOUT] = encodeHudLayout(updated.hudLayout)
         }
@@ -91,6 +95,8 @@ class SettingsRepository(private val context: Context) {
         lookSensitivity = (prefs[Keys.SENSITIVITY] ?: 1.0f).coerceIn(0.4f, 2.2f),
         invertY = prefs[Keys.INVERT_Y] ?: false,
         hapticsEnabled = prefs[Keys.HAPTICS] ?: true,
+        soundEnabled = prefs[Keys.SOUND_ENABLED] ?: true,
+        sfxVolume = (prefs[Keys.SFX_VOLUME] ?: 0.85f).coerceIn(0f, 1f),
         bestScore = prefs[Keys.BEST_SCORE] ?: 0,
         hudLayout = decodeHudLayout(prefs[Keys.HUD_LAYOUT])
     )

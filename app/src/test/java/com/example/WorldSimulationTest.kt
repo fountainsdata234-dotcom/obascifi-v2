@@ -220,7 +220,7 @@ class WorldSimulationTest {
         repeat(20) { sim.step(0.05f) }
 
         assertTrue("Lobby turntable should spin character when dragged", sim.lobbyYawDeg != initialYaw)
-        assertTrue("Lobby should emit ambient smoke particles", sim.particles.any { it.active && it.isSmoke })
+        assertFalse("Lobby must NOT emit black floor smoke bubbles", sim.particles.any { it.active })
         assertTrue("Lobby drones should patrol continuously", sim.drones[0].angle != droneStartAngle)
 
         sim.setLobbyFocusZone(LobbyZoneFocus.ARMORY)
@@ -281,6 +281,7 @@ class WorldSimulationTest {
         assertFalse("Tank should be destroyed after lethal projectile impact", tank.alive)
         assertTrue("Destroying armored tank should award tactical score", sim.matchManager.playerScore > scoreBefore)
         assertTrue("Explosion must spawn blast smoke & spark particles", sim.particles.count { it.active } >= 10)
+        assertTrue("Explosion should trigger dynamic flash illumination", sim.explosionFlashAlpha > 0f)
 
         // Shoot helicopter in flight until it explodes
         val heli = sim.helicopters.first()

@@ -73,10 +73,17 @@ object TerrainSampler {
         ) + 2.1f
         duneH = max(0f, duneH)
 
-        // Desert highway flattening (z around 115, x >= 35)
-        if (x > 30f && abs(z - 115f) < 12f) {
-            val roadBlend = (abs(z - 115f) / 12f).coerceIn(0f, 1f)
-            duneH *= roadBlend * roadBlend
+        // Desert East-West highway flattening (z around 115, x >= 30)
+        if (x > 25f && abs(z - 115f) < 14f) {
+            val t = ((abs(z - 115f) - 5.5f) / 8.5f).coerceIn(0f, 1f)
+            val smooth = t * t * (3f - 2f * t)
+            duneH *= smooth
+        }
+        // Desert North-South connector corridor flattening (x around 65, z in [-86..126])
+        if (z in -86f..126f && abs(x - 65f) < 14f) {
+            val t = ((abs(x - 65f) - 5.5f) / 8.5f).coerceIn(0f, 1f)
+            val smooth = t * t * (3f - 2f * t)
+            duneH *= smooth
         }
 
         // Distant perimeter mountain ring beyond 215m
@@ -93,16 +100,34 @@ object TerrainSampler {
         return baseH + mountainH
     }
 
+    fun getSupportSurfaceHeight(
+        x: Float,
+        currentY: Float,
+        z: Float,
+        colliders: List<BoxCollider>
+    ): Float {
+        var support = getGroundHeight(x, z)
+        for (c in colliders) {
+            if (x >= c.minX - 0.35f && x <= c.maxX + 0.35f &&
+                z >= c.minZ - 0.35f && z <= c.maxZ + 0.35f &&
+                c.maxY <= currentY + 0.65f && c.maxY > support
+            ) {
+                support = c.maxY
+            }
+        }
+        return support
+    }
+
     fun isMetropolisRoad(x: Float, z: Float): Boolean {
         if (x > 65f || z > 65f || x < -145f || z < -145f) return false
-        val onXRoad = abs(x) < 5.5f || abs(x - 48f) < 4.5f || abs(x + 48f) < 4.5f
-        val onZRoad = abs(z) < 5.5f || abs(z - 48f) < 4.5f || abs(z + 48f) < 4.5f
+        val onXRoad = abs(x) < 5.5f || abs(x - 48f) < 4.8f || abs(x + 48f) < 4.8f
+        val onZRoad = abs(z) < 5.5f || abs(z - 48f) < 4.8f || abs(z + 48f) < 4.8f
         return onXRoad || onZRoad
     }
 
     fun isDesertHighway(x: Float, z: Float): Boolean {
-        return (x in 52f..210f && abs(z - 115f) < 4.5f) ||
-               (z in -95f..120f && abs(x - 65f) < 4.5f)
+        return (x in 52f..210f && abs(z - 115f) < 5.2f) ||
+               (z in -95f..122f && abs(x - 65f) < 5.2f)
     }
 
     private fun smoothBoxMask(

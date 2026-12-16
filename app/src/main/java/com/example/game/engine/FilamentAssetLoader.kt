@@ -7,6 +7,7 @@ import com.google.android.filament.Box
 import com.google.android.filament.Engine
 import com.google.android.filament.EntityManager
 import com.google.android.filament.IndexBuffer
+import com.google.android.filament.Material
 import com.google.android.filament.MaterialInstance
 import com.google.android.filament.RenderableManager
 import com.google.android.filament.Scene
@@ -24,15 +25,23 @@ import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.sin
 
+enum class AnimPlaybackMode {
+    LOOP,
+    PING_PONG_HALF,
+    CLAMP_ONCE
+}
+
 class LoadedModelTemplate(
     val asset: FilamentAsset,
     val baseScale: Float,
+    val baseScaleY: Float,
     val groundOffsetY: Float,
     val centerOffsetX: Float,
     val centerOffsetZ: Float,
     val rawWidth: Float,
     val rawHeight: Float,
-    val rawDepth: Float
+    val rawDepth: Float,
+    val hiddenEntities: Set<Int> = emptySet()
 ) {
     fun buildWorldCollider(
         x: Float,
@@ -49,7 +58,7 @@ class LoadedModelTemplate(
         val s = abs(sin(rad)).toFloat()
         val halfX = sx * c + sz * s
         val halfZ = sx * s + sz * c
-        val height = rawHeight * baseScale * extraScale
+        val height = rawHeight * baseScaleY * extraScale
         return BoxCollider(
             minX = x - halfX,
             maxX = x + halfX,
@@ -67,6 +76,7 @@ class AnimatedModelHandle(
     val rootEntity: Int,
     val animator: Animator?,
     val baseScale: Float,
+    val baseScaleY: Float,
     val groundOffsetY: Float,
     val centerOffsetX: Float,
     val centerOffsetZ: Float,
@@ -75,6 +85,7 @@ class AnimatedModelHandle(
 ) {
     private var animTimeSec = 0f
     private var lastClipIndex = -1
+    private var pingPongDir = 1f
     private val localMat = FloatArray(16)
     private val worldMat = FloatArray(16)
 
@@ -107,6 +118,7 @@ class AnimatedModelHandle(
         clipKeywords: List<String>,
         dt: Float,
         speedMultiplier: Float = 1f,
+        playbackMode: AnimPlaybackMode = AnimPlaybackMode.LOOP,
         breathPhase: Float = 0f,
         breathAmount: Float = 0f,
         aimStanceWeight: Float = 0f,
@@ -127,12 +139,33 @@ class AnimatedModelHandle(
             }
             if (idx < 0) idx = 0
 
-            val duration = anim.getAnimationDuration(idx).coerceAtLeast(0.01f)
+            val duration = anim.getAnimationDuration(idx).coerceAtLeast(0.05f)
             if (idx != lastClipIndex) {
                 lastClipIndex = idx
-                animTimeSec %= duration
+                animTimeSec = 0f
+                pingPongDir = 1f
             }
-            animTimeSec = (animTimeSec + dt * speedMultiplier) % duration
+
+            when (playbackMode) {
+                AnimPlaybackMode.LOOP -> {
+                    animTimeSec = (animTimeSec + dt * speedMultiplier) % duration
+                }
+                AnimPlaybackMode.PING_PONG_HALF -> {
+                    // Keeps robot Idle within [0.02..0.42*duration] so it stands upright and never bends over at t~75%
+                    val maxT = (duration * 0.42f).coerceAtLeast(0.06f)
+                    animTimeSec += dt * speedMultiplier * pingPongDir
+                    if (animTimeSec >= maxT) {
+                        animTimeSec = maxT
+                        pingPongDir = -1f
+                    } else if (animTimeSec <= 0.02f) {
+                        animTimeSec = 0.02f
+                        pingPongDir = 1f
+                    }
+                }
+                AnimPlaybackMode.CLAMP_ONCE -> {
+                    animTimeSec = (animTimeSec + dt * speedMultiplier).coerceAtMost((duration - 0.03f).coerceAtLeast(0.01f))
+                }
+            }
             anim.applyAnimation(idx, animTimeSec)
         }
 
@@ -157,42 +190,39 @@ class AnimatedModelHandle(
         val tm = engine.transformManager
         val breathSin = sin(breathPhase)
 
-        // 1. Idle Chest Breathing Motion
-        if (breathAmount > 0.01f && spineEntity != 0) {
-            rotateBoneLocal(tm, spineEntity, rx = breathSin * 3.2f * breathAmount, ry = 0f, rz = 0f)
-        }
+        // 1. Subtle Idle Chest Breathing Motion
         if (breathAmount > 0.01f && chestEntity != 0) {
-            rotateBoneLocal(tm, chestEntity, rx = breathSin * 4.5f * breathAmount, ry = 0f, rz = 0f)
+            rotateBoneLocal(tm, chestEntity, rx = breathSin * 2.2f * breathAmount, ry = 0f, rz = 0f)
         }
 
-        // 2. Shooting / Aiming Arms & Torso Stance + Recoil Kick
+        // 2. Shooting / Aiming Stance & Recoil Kick (calibrated separately for Mixamo vs Cyber rig)
         if (aimStanceWeight > 0.02f || recoilAmount > 0.02f) {
             val w = aimStanceWeight.coerceIn(0f, 1f)
             val kick = recoilAmount.coerceIn(0f, 1f)
             if (isMixamoRig) {
-                // Mixamo Soldier: turn torso slightly and raise arms forward into two-handed rifle grip
+                // Mixamo bone +Y points down the limb; rotating +Z swings right arm forward, -X raises arm forward
                 if (spineEntity != 0) {
-                    rotateBoneLocal(tm, spineEntity, rx = -kick * 6f, ry = -16f * w, rz = 0f)
+                    rotateBoneLocal(tm, spineEntity, rx = -kick * 5f, ry = -12f * w, rz = 0f)
                 }
                 if (upperArmREntity != 0) {
-                    rotateBoneLocal(tm, upperArmREntity, rx = (-24f * w) - kick * 14f, ry = 18f * w, rz = 56f * w)
+                    rotateBoneLocal(tm, upperArmREntity, rx = -34f * w - kick * 10f, ry = 10f * w, rz = 18f * w)
                 }
                 if (foreArmREntity != 0) {
-                    rotateBoneLocal(tm, foreArmREntity, rx = -28f * w - kick * 10f, ry = 36f * w, rz = 12f * w)
+                    rotateBoneLocal(tm, foreArmREntity, rx = -38f * w - kick * 8f, ry = 14f * w, rz = 8f * w)
                 }
                 if (upperArmLEntity != 0) {
-                    rotateBoneLocal(tm, upperArmLEntity, rx = 28f * w + kick * 10f, ry = -32f * w, rz = -54f * w)
+                    rotateBoneLocal(tm, upperArmLEntity, rx = -24f * w + kick * 6f, ry = -18f * w, rz = -22f * w)
                 }
                 if (foreArmLEntity != 0) {
-                    rotateBoneLocal(tm, foreArmLEntity, rx = 42f * w, ry = -38f * w, rz = -18f * w)
+                    rotateBoneLocal(tm, foreArmLEntity, rx = -44f * w, ry = -18f * w, rz = -12f * w)
                 }
             } else {
-                // Cyber Vanguard already has Gun_Shoot/Idle_Gun_Pointing clips; layer crisp recoil & steady aim
+                // Cyber Vanguard uses native Idle_Gun_Pointing / Idle_Gun_Shoot / Run_Shoot clips
                 if (chestEntity != 0) {
-                    rotateBoneLocal(tm, chestEntity, rx = -kick * 7f, ry = 0f, rz = 0f)
+                    rotateBoneLocal(tm, chestEntity, rx = -kick * 5f, ry = 0f, rz = 0f)
                 }
                 if (upperArmREntity != 0) {
-                    rotateBoneLocal(tm, upperArmREntity, rx = -kick * 14f - 8f * w, ry = 0f, rz = 0f)
+                    rotateBoneLocal(tm, upperArmREntity, rx = -kick * 10f - 4f * w, ry = 0f, rz = 0f)
                 }
             }
         }
@@ -201,16 +231,16 @@ class AnimatedModelHandle(
         if (jumpKneeWeight > 0.02f) {
             val j = jumpKneeWeight.coerceIn(0f, 1f)
             if (isMixamoRig) {
-                if (upperLegLEntity != 0) rotateBoneLocal(tm, upperLegLEntity, rx = -46f * j, ry = 0f, rz = 0f)
-                if (lowerLegLEntity != 0) rotateBoneLocal(tm, lowerLegLEntity, rx = 76f * j, ry = 0f, rz = 0f)
-                if (upperLegREntity != 0) rotateBoneLocal(tm, upperLegREntity, rx = -28f * j, ry = 0f, rz = 0f)
-                if (lowerLegREntity != 0) rotateBoneLocal(tm, lowerLegREntity, rx = 56f * j, ry = 0f, rz = 0f)
-                if (spineEntity != 0) rotateBoneLocal(tm, spineEntity, rx = 14f * j, ry = 0f, rz = 0f)
+                if (upperLegLEntity != 0) rotateBoneLocal(tm, upperLegLEntity, rx = -42f * j, ry = 0f, rz = 0f)
+                if (lowerLegLEntity != 0) rotateBoneLocal(tm, lowerLegLEntity, rx = 72f * j, ry = 0f, rz = 0f)
+                if (upperLegREntity != 0) rotateBoneLocal(tm, upperLegREntity, rx = -26f * j, ry = 0f, rz = 0f)
+                if (lowerLegREntity != 0) rotateBoneLocal(tm, lowerLegREntity, rx = 52f * j, ry = 0f, rz = 0f)
+                if (spineEntity != 0) rotateBoneLocal(tm, spineEntity, rx = 10f * j, ry = 0f, rz = 0f)
             } else {
-                if (upperLegLEntity != 0) rotateBoneLocal(tm, upperLegLEntity, rx = 42f * j, ry = 0f, rz = 0f)
-                if (lowerLegLEntity != 0) rotateBoneLocal(tm, lowerLegLEntity, rx = -68f * j, ry = 0f, rz = 0f)
-                if (upperLegREntity != 0) rotateBoneLocal(tm, upperLegREntity, rx = 24f * j, ry = 0f, rz = 0f)
-                if (lowerLegREntity != 0) rotateBoneLocal(tm, lowerLegREntity, rx = -48f * j, ry = 0f, rz = 0f)
+                if (upperLegLEntity != 0) rotateBoneLocal(tm, upperLegLEntity, rx = 38f * j, ry = 0f, rz = 0f)
+                if (lowerLegLEntity != 0) rotateBoneLocal(tm, lowerLegLEntity, rx = -62f * j, ry = 0f, rz = 0f)
+                if (upperLegREntity != 0) rotateBoneLocal(tm, upperLegREntity, rx = 22f * j, ry = 0f, rz = 0f)
+                if (lowerLegREntity != 0) rotateBoneLocal(tm, lowerLegREntity, rx = -44f * j, ry = 0f, rz = 0f)
             }
         }
     }
@@ -266,7 +296,9 @@ class FilamentAssetStore(
         targetHeightMeters: Float? = null,
         targetLengthMeters: Float? = null,
         castShadows: Boolean = true,
-        receiveShadows: Boolean = true
+        receiveShadows: Boolean = true,
+        hideNodeKeywords: List<String> = emptyList(),
+        centerFootOrigin: Boolean = false
     ): Pair<LoadedModelTemplate, Array<FilamentInstance?>> {
         val buffer = readAssetBytes(assetPath)
         val instances = arrayOfNulls<FilamentInstance>(instanceCount)
@@ -282,33 +314,57 @@ class FilamentAssetStore(
         val h = (box.halfExtent[1] * 2f).coerceAtLeast(0.001f)
         val d = (box.halfExtent[2] * 2f).coerceAtLeast(0.001f)
 
-        val rawScale = when {
-            targetHeightMeters != null -> targetHeightMeters / h
+        val scaleXZ = when {
             targetLengthMeters != null -> targetLengthMeters / maxOf(w, d)
+            targetHeightMeters != null -> targetHeightMeters / h
             else -> 1f
-        }
-        val scale = rawScale.coerceIn(0.001f, 500f)
+        }.coerceIn(0.001f, 1500f)
+
+        val scaleY = when {
+            targetHeightMeters != null -> targetHeightMeters / h
+            else -> scaleXZ
+        }.coerceIn(0.001f, 1500f)
 
         val minY = box.center[1] - box.halfExtent[1]
-        val groundOffset = (-minY * scale).coerceIn(-5f, 10f)
-        val cx = (-box.center[0] * scale).coerceIn(-25f, 25f)
-        val cz = (-box.center[2] * scale).coerceIn(-25f, 25f)
+        val groundOffset = (-minY * scaleY).coerceIn(-30f, 60f)
+        val cx = if (centerFootOrigin) 0f else (-box.center[0] * scaleXZ).coerceIn(-30f, 30f)
+        val cz = if (centerFootOrigin) 0f else (-box.center[2] * scaleXZ).coerceIn(-30f, 30f)
 
         val rm = engine.renderableManager
+        val hiddenSet = HashSet<Int>()
         for (inst in instances) {
             if (inst == null) continue
             for (ent in inst.entities) {
+                val nm = asset.getName(ent) ?: ""
+                val shouldHide = hideNodeKeywords.any { nm.contains(it, ignoreCase = true) }
                 val ri = rm.getInstance(ent)
                 if (ri != 0) {
-                    rm.setCastShadows(ri, castShadows)
-                    rm.setReceiveShadows(ri, receiveShadows)
+                    if (shouldHide) {
+                        rm.setLayerMask(ri, 0xFF, 0x00)
+                        rm.setCastShadows(ri, false)
+                        hiddenSet.add(ent)
+                    } else {
+                        rm.setCastShadows(ri, castShadows)
+                        rm.setReceiveShadows(ri, receiveShadows)
+                    }
                 }
             }
         }
 
-        Log.d("ObaAssets", "Loaded $assetPath ($instanceCount inst): scale=$scale raw=(${w}x${h}x${d})")
+        Log.d("ObaAssets", "Loaded $assetPath ($instanceCount inst): scaleXZ=$scaleXZ scaleY=$scaleY raw=(${w}x${h}x${d}) groundOff=$groundOffset")
 
-        val template = LoadedModelTemplate(asset, scale, groundOffset, cx, cz, w, h, d)
+        val template = LoadedModelTemplate(
+            asset = asset,
+            baseScale = scaleXZ,
+            baseScaleY = scaleY,
+            groundOffsetY = groundOffset,
+            centerOffsetX = cx,
+            centerOffsetZ = cz,
+            rawWidth = w,
+            rawHeight = h,
+            rawDepth = d,
+            hiddenEntities = hiddenSet
+        )
         return template to instances
     }
 
@@ -318,7 +374,7 @@ class FilamentAssetStore(
         scene: Scene,
         isMixamoRig: Boolean = false
     ): AnimatedModelHandle {
-        scene.addEntities(instance.entities)
+        addVisibleEntities(template, instance, scene)
         val anim = instance.animator
         val map = LinkedHashMap<String, Int>()
         if (anim != null) {
@@ -332,6 +388,7 @@ class FilamentAssetStore(
             rootEntity = instance.root,
             animator = anim,
             baseScale = template.baseScale,
+            baseScaleY = template.baseScaleY,
             groundOffsetY = template.groundOffsetY,
             centerOffsetX = template.centerOffsetX,
             centerOffsetZ = template.centerOffsetZ,
@@ -351,7 +408,7 @@ class FilamentAssetStore(
         rotXDeg: Float = 0f,
         extraScale: Float = 1f
     ) {
-        scene.addEntities(instance.entities)
+        addVisibleEntities(template, instance, scene)
         setEntityTransform(
             rootEntity = instance.root,
             x = x,
@@ -360,9 +417,19 @@ class FilamentAssetStore(
             rotYDeg = rotYDeg,
             rotXDeg = rotXDeg,
             scale = template.baseScale * extraScale,
+            scaleY = template.baseScaleY * extraScale,
             centerOffsetX = template.centerOffsetX * extraScale,
             centerOffsetZ = template.centerOffsetZ * extraScale
         )
+    }
+
+    fun addVisibleEntities(template: LoadedModelTemplate, instance: FilamentInstance, scene: Scene) {
+        if (template.hiddenEntities.isEmpty()) {
+            scene.addEntities(instance.entities)
+        } else {
+            val visible = instance.entities.filter { !template.hiddenEntities.contains(it) }.toIntArray()
+            if (visible.isNotEmpty()) scene.addEntities(visible)
+        }
     }
 
     fun setEntityTransform(
@@ -374,6 +441,7 @@ class FilamentAssetStore(
         rotXDeg: Float = 0f,
         rotZDeg: Float = 0f,
         scale: Float = 1f,
+        scaleY: Float = scale,
         centerOffsetX: Float = 0f,
         centerOffsetZ: Float = 0f
     ) {
@@ -388,7 +456,7 @@ class FilamentAssetStore(
         if (centerOffsetX != 0f || centerOffsetZ != 0f) {
             Matrix.translateM(scratchTransform, 0, centerOffsetX, 0f, centerOffsetZ)
         }
-        if (scale != 1f) Matrix.scaleM(scratchTransform, 0, scale, scale, scale)
+        if (scale != 1f || scaleY != 1f) Matrix.scaleM(scratchTransform, 0, scale, scaleY, scale)
         tm.setTransform(ti, scratchTransform)
     }
 
@@ -397,31 +465,42 @@ class FilamentAssetStore(
         roughness: Float = 0.85f,
         emissiveR: Float = 0f,
         emissiveG: Float = 0f,
-        emissiveB: Float = 0f
+        emissiveB: Float = 0f,
+        emissiveStrengthNits: Float = 0f,
+        unlit: Boolean = false,
+        baseR: Float = 1f,
+        baseG: Float = 1f,
+        baseB: Float = 1f
     ): MaterialInstance {
         val key = MaterialProvider.MaterialKey().apply {
             hasVertexColors = true
             doubleSided = false
+            this.unlit = unlit
         }
         val uvMap = IntArray(8) { -1 }
         val baseMat = materialProvider.getMaterial(key, uvMap, null)
             ?: throw IllegalStateException("UbershaderProvider failed to provide vertex-color PBR material")
         val mi = baseMat.createInstance()
         if (baseMat.hasParameter("baseColorFactor")) {
-            mi.setParameter("baseColorFactor", 1f, 1f, 1f, 1f)
+            mi.setParameter("baseColorFactor", baseR, baseG, baseB, 1f)
         }
-        if (baseMat.hasParameter("metallicFactor")) {
-            mi.setParameter("metallicFactor", metallic)
-        }
-        if (baseMat.hasParameter("roughnessFactor")) {
-            mi.setParameter("roughnessFactor", roughness)
-        }
-        val emParam = baseMat.parameters.firstOrNull { it.name == "emissiveFactor" }
-        if (emParam != null) {
-            if (emParam.type == com.google.android.filament.Material.Parameter.Type.FLOAT4) {
-                mi.setParameter("emissiveFactor", emissiveR, emissiveG, emissiveB, 1f)
-            } else {
-                mi.setParameter("emissiveFactor", emissiveR, emissiveG, emissiveB)
+        if (!unlit) {
+            if (baseMat.hasParameter("metallicFactor")) {
+                mi.setParameter("metallicFactor", metallic)
+            }
+            if (baseMat.hasParameter("roughnessFactor")) {
+                mi.setParameter("roughnessFactor", roughness)
+            }
+            val emParam = baseMat.parameters.firstOrNull { it.name == "emissiveFactor" }
+            if (emParam != null) {
+                if (emParam.type == Material.Parameter.Type.FLOAT4) {
+                    mi.setParameter("emissiveFactor", emissiveR, emissiveG, emissiveB, 1f)
+                } else {
+                    mi.setParameter("emissiveFactor", emissiveR, emissiveG, emissiveB)
+                }
+            }
+            if (emissiveStrengthNits > 0f && baseMat.hasParameter("emissiveStrength")) {
+                mi.setParameter("emissiveStrength", emissiveStrengthNits)
             }
         }
         createdMaterials.add(mi)
@@ -497,8 +576,8 @@ class FilamentAssetStore(
     private fun normalToTangentQuat(nx: Float, ny: Float, nz: Float): FloatArray {
         val lenN = kotlin.math.sqrt(nx * nx + ny * ny + nz * nz).coerceAtLeast(1e-5f)
         val n0 = nx / lenN; val n1 = ny / lenN; val n2 = nz / lenN
-        val tx0 = if (kotlin.math.abs(n1) < 0.99f) 0f else 1f
-        val ty0 = if (kotlin.math.abs(n1) < 0.99f) 1f else 0f
+        val tx0 = if (abs(n1) < 0.99f) 0f else 1f
+        val ty0 = if (abs(n1) < 0.99f) 1f else 0f
         val tz0 = 0f
         val cx = ty0 * n2 - tz0 * n1
         val cy = tz0 * n0 - tx0 * n2
@@ -515,7 +594,7 @@ class FilamentAssetStore(
             floatArrayOf((bz - n1) * s, (n0 - tz) * s, (ty - bx) * s, 0.25f / s)
         } else if (tx > by && tx > n2) {
             val s = 2f * kotlin.math.sqrt(1f + tx - by - n2)
-            floatArrayOf(0.25f * s, (bx + ty) / s, (n0 + tz) / s, (bz - n1) / s)
+            floatArrayOf(0.25f * s, (bx + ty) / s, (n0 + tz) / s, (bz - n1) * s)
         } else if (by > n2) {
             val s = 2f * kotlin.math.sqrt(1f + by - tx - n2)
             floatArrayOf((bx + ty) / s, 0.25f * s, (n1 + bz) / s, (n0 - tz) / s)

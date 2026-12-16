@@ -6,6 +6,7 @@ import com.example.game.model.TeamSide
 import com.example.game.model.WeaponType
 import com.example.game.model.WorldSector
 import com.google.android.filament.Engine
+import com.google.android.filament.MaterialInstance
 import com.google.android.filament.Scene
 import com.google.android.filament.gltfio.FilamentInstance
 import kotlin.math.abs
@@ -57,11 +58,23 @@ class FilamentWorldScene(
     private val prevGrenActive = BooleanArray(12)
     private val prevPartActive = BooleanArray(96)
     private val prevSmokeActive = BooleanArray(96)
+    private val projMatKind = IntArray(72) { -1 }
+    private val partMatKind = IntArray(96) { -1 }
     private val prevBotVisible = BooleanArray(14) { true }
+    private val botInitialized = BooleanArray(14)
     private var wasLobbyMode: Boolean? = null
 
-    private var labHeliStandTopY = 1.35f
-    private var metropolisHeliPadHeight = 1.15f
+    private lateinit var boltMatCarbine: MaterialInstance
+    private lateinit var boltMatScatter: MaterialInstance
+    private lateinit var boltMatRail: MaterialInstance
+    private lateinit var boltMatEnemy: MaterialInstance
+    private lateinit var fxMatFireCore: MaterialInstance
+    private lateinit var fxMatFireBurst: MaterialInstance
+    private lateinit var fxMatSpark: MaterialInstance
+    private lateinit var fxMatWeather: MaterialInstance
+
+    private var labHeliStandTopY = 0.88f
+    private var metropolisHeliPadHeight = 0.47f
     private val worldCollidersRef = ArrayList<BoxCollider>()
 
     private var frameParity = 0
@@ -71,11 +84,20 @@ class FilamentWorldScene(
         buildCityAndBiomes()
         buildSciFiLabWarehouse()
 
-        // Load Player Characters
-        val (cyberTpl, cyberInst) = store.loadInstanced("models/cyber_char.glb", 1, targetHeightMeters = 1.9f)
+        // Load Player Characters (hide sword node on cyber_char so weapons fire from tactical guns only)
+        val (cyberTpl, cyberInst) = store.loadInstanced(
+            "models/cyber_char.glb", 1,
+            targetHeightMeters = 1.9f,
+            hideNodeKeywords = listOf("Sword"),
+            centerFootOrigin = true
+        )
         cyberPlayer = store.buildAnimatedHandle(cyberTpl, cyberInst[0]!!, scene, isMixamoRig = false)
 
-        val (solTpl, solInst) = store.loadInstanced("models/soldier.glb", 1, targetHeightMeters = 1.9f)
+        val (solTpl, solInst) = store.loadInstanced(
+            "models/soldier.glb", 1,
+            targetHeightMeters = 1.9f,
+            centerFootOrigin = true
+        )
         soldierPlayer = store.buildAnimatedHandle(solTpl, solInst[0]!!, scene, isMixamoRig = true)
 
         // Load Real 3D Equipped Guns (+ Armory Showcase Copies)
@@ -199,51 +221,53 @@ class FilamentWorldScene(
         val lz = WorldSimulation.LAB_CENTER_Z
 
         // 1. Sealed Sci-Fi Tactical Lab & Hangar Warehouse (MeshBuilder.addBox takes baseY and FULL sx, sy, sz)
-        val labBuilder = MeshBuilder(2400)
-        // Seamless steel-slate hangar floor (46.4m x 40.4m, top flush at y = 0.0)
-        labBuilder.addBox(lx, -0.5f, lz - 2f, 46.4f, 0.5f, 40.4f, 0.21f, 0.25f, 0.31f)
-        // Cyan tech lane markers connecting Armory <- Operative Pad -> Vehicle Bay & Helipad
-        labBuilder.addBox(lx, 0.005f, lz - 2f, 32f, 0.02f, 0.36f, 0.18f, 0.86f, 1.0f)
-        labBuilder.addBox(lx, 0.005f, lz - 6.5f, 0.36f, 0.02f, 20f, 0.18f, 0.86f, 1.0f)
-        // Helipad amber safety cross at rear bay (z = lz - 12.6)
-        labBuilder.addBox(lx + 0.5f, 0.01f, lz - 12.6f, 11.5f, 0.02f, 0.28f, 0.98f, 0.65f, 0.16f)
-        labBuilder.addBox(lx + 0.5f, 0.01f, lz - 12.6f, 0.28f, 0.02f, 11.5f, 0.98f, 0.65f, 0.16f)
+        val labBuilder = MeshBuilder(2200)
+        val labEmissiveBuilder = MeshBuilder(600)
 
-        // Full-height overlapping Hangar Walls (baseY = -0.5f, height = 13.5f -> zero floor/ceiling gap!)
-        labBuilder.addBox(lx, -0.5f, lz - 22.0f, 47.0f, 13.5f, 1.2f, 0.14f, 0.18f, 0.25f) // Rear wall
-        labBuilder.addBox(lx, -0.5f, lz + 18.0f, 47.0f, 13.5f, 1.2f, 0.14f, 0.18f, 0.25f) // Front wall behind camera
-        labBuilder.addBox(lx - 23.0f, -0.5f, lz - 2f, 1.2f, 13.5f, 41.2f, 0.15f, 0.19f, 0.27f) // Left Armory Wall
-        labBuilder.addBox(lx + 23.0f, -0.5f, lz - 2f, 1.2f, 13.5f, 41.2f, 0.15f, 0.19f, 0.27f) // Right Garage Wall
-        labBuilder.addBox(lx, 12.2f, lz - 2f, 47.4f, 0.9f, 41.4f, 0.12f, 0.15f, 0.21f) // Sealed Ceiling Canopy
+        // Brighter brushed titanium hangar floor (46.4m x 40.4m, top flush at y = 0.0)
+        labBuilder.addBox(lx, -0.5f, lz - 2f, 46.4f, 0.5f, 40.4f, 0.35f, 0.39f, 0.46f)
+        // Emissive cyan tech lane markers connecting Armory <- Operative Pad -> Vehicle Bay & Helipad
+        labEmissiveBuilder.addBox(lx, 0.006f, lz - 2f, 32f, 0.02f, 0.36f, 0.20f, 0.92f, 1.0f)
+        labEmissiveBuilder.addBox(lx, 0.006f, lz - 6.5f, 0.36f, 0.02f, 20f, 0.20f, 0.92f, 1.0f)
+        // Helipad amber safety cross at rear bay (z = lz - 12.6)
+        labEmissiveBuilder.addBox(lx + 0.5f, 0.01f, lz - 12.6f, 11.5f, 0.02f, 0.28f, 1.0f, 0.68f, 0.18f)
+        labEmissiveBuilder.addBox(lx + 0.5f, 0.01f, lz - 12.6f, 0.28f, 0.02f, 11.5f, 1.0f, 0.68f, 0.18f)
+
+        // Full-height overlapping Hangar Walls with clean metallic steel contrast
+        labBuilder.addBox(lx, -0.5f, lz - 22.0f, 47.0f, 13.5f, 1.2f, 0.26f, 0.30f, 0.38f) // Rear wall
+        labBuilder.addBox(lx, -0.5f, lz + 18.0f, 47.0f, 13.5f, 1.2f, 0.26f, 0.30f, 0.38f) // Front wall behind camera
+        labBuilder.addBox(lx - 23.0f, -0.5f, lz - 2f, 1.2f, 13.5f, 41.2f, 0.27f, 0.32f, 0.40f) // Left Armory Wall
+        labBuilder.addBox(lx + 23.0f, -0.5f, lz - 2f, 1.2f, 13.5f, 41.2f, 0.27f, 0.32f, 0.40f) // Right Garage Wall
+        labBuilder.addBox(lx, 12.2f, lz - 2f, 47.4f, 0.9f, 41.4f, 0.22f, 0.26f, 0.34f) // Sealed Ceiling Canopy
 
         // Lower armored wainscoting panels along all 4 walls
-        labBuilder.addBox(lx, 0.0f, lz - 21.2f, 44.8f, 1.8f, 0.45f, 0.19f, 0.23f, 0.30f)
-        labBuilder.addBox(lx - 22.2f, 0.0f, lz - 2f, 0.45f, 1.8f, 38.8f, 0.19f, 0.23f, 0.30f)
-        labBuilder.addBox(lx + 22.2f, 0.0f, lz - 2f, 0.45f, 1.8f, 38.8f, 0.19f, 0.23f, 0.30f)
+        labBuilder.addBox(lx, 0.0f, lz - 21.2f, 44.8f, 1.8f, 0.45f, 0.32f, 0.37f, 0.46f)
+        labBuilder.addBox(lx - 22.2f, 0.0f, lz - 2f, 0.45f, 1.8f, 38.8f, 0.32f, 0.37f, 0.46f)
+        labBuilder.addBox(lx + 22.2f, 0.0f, lz - 2f, 0.45f, 1.8f, 38.8f, 0.32f, 0.37f, 0.46f)
 
         // Structural pillars & glowing cyan wall light strips along rear wall
         for (px in listOf(-16f, -8f, 0f, 8f, 16f)) {
-            labBuilder.addBox(lx + px, 0.0f, lz - 21.1f, 0.95f, 12.2f, 0.65f, 0.20f, 0.25f, 0.33f)
-            labBuilder.addBox(lx + px, 3.0f, lz - 20.72f, 0.22f, 5.4f, 0.14f, 0.22f, 0.92f, 1.0f)
+            labBuilder.addBox(lx + px, 0.0f, lz - 21.1f, 0.95f, 12.2f, 0.65f, 0.36f, 0.40f, 0.48f)
+            labEmissiveBuilder.addBox(lx + px, 3.0f, lz - 20.72f, 0.24f, 5.4f, 0.14f, 0.26f, 0.94f, 1.0f)
         }
-        // Side wall structural ribs & bay-coded light strips (Cyan = Armory, Amber = Garage)
+        // Side wall structural ribs & bay-coded glowing light strips (Cyan = Armory, Amber = Garage)
         for (tz in listOf(-16f, -8f, 0f, 8f, 14f)) {
-            labBuilder.addBox(lx - 22.1f, 0.0f, lz + tz, 0.65f, 12.2f, 0.95f, 0.20f, 0.25f, 0.33f)
-            labBuilder.addBox(lx - 21.72f, 3.2f, lz + tz, 0.14f, 4.8f, 0.22f, 0.20f, 0.90f, 1.0f)
-            labBuilder.addBox(lx + 22.1f, 0.0f, lz + tz, 0.65f, 12.2f, 0.95f, 0.20f, 0.25f, 0.33f)
-            labBuilder.addBox(lx + 21.72f, 3.2f, lz + tz, 0.14f, 4.8f, 0.22f, 1.0f, 0.68f, 0.22f)
+            labBuilder.addBox(lx - 22.1f, 0.0f, lz + tz, 0.65f, 12.2f, 0.95f, 0.36f, 0.40f, 0.48f)
+            labEmissiveBuilder.addBox(lx - 21.72f, 3.2f, lz + tz, 0.14f, 4.8f, 0.24f, 0.24f, 0.92f, 1.0f)
+            labBuilder.addBox(lx + 22.1f, 0.0f, lz + tz, 0.65f, 12.2f, 0.95f, 0.36f, 0.40f, 0.48f)
+            labEmissiveBuilder.addBox(lx + 21.72f, 3.2f, lz + tz, 0.14f, 4.8f, 0.24f, 1.0f, 0.70f, 0.24f)
         }
         // Overhead steel ceiling trusses & bright light panels
         for (tz in listOf(-14f, -6f, 2f, 10f)) {
-            labBuilder.addBox(lx, 11.4f, lz + tz, 44.5f, 0.55f, 0.7f, 0.24f, 0.28f, 0.36f)
-            labBuilder.addBox(lx, 11.22f, lz + tz, 30f, 0.18f, 0.42f, 0.78f, 0.95f, 1.0f)
+            labBuilder.addBox(lx, 11.4f, lz + tz, 44.5f, 0.55f, 0.7f, 0.40f, 0.44f, 0.52f)
+            labEmissiveBuilder.addBox(lx, 11.20f, lz + tz, 30f, 0.20f, 0.46f, 0.85f, 0.97f, 1.0f)
         }
         // Weapons Armory Workbench & Rack Frame (Left Bay, flush with floor y = 0)
-        labBuilder.addBox(lx - 11.4f, 0.0f, lz - 1.8f, 1.9f, 1.25f, 6.4f, 0.20f, 0.24f, 0.31f)
-        labBuilder.addBox(lx - 12.45f, 0.0f, lz - 1.8f, 0.36f, 3.5f, 6.4f, 0.16f, 0.20f, 0.27f)
-        labBuilder.addBox(lx - 12.22f, 3.15f, lz - 1.8f, 0.16f, 0.16f, 6.0f, 0.20f, 0.92f, 1.0f)
+        labBuilder.addBox(lx - 11.4f, 0.0f, lz - 1.8f, 1.9f, 1.25f, 6.4f, 0.34f, 0.38f, 0.46f)
+        labBuilder.addBox(lx - 12.45f, 0.0f, lz - 1.8f, 0.36f, 3.5f, 6.4f, 0.28f, 0.32f, 0.40f)
+        labEmissiveBuilder.addBox(lx - 12.22f, 3.15f, lz - 1.8f, 0.18f, 0.18f, 6.0f, 0.22f, 0.94f, 1.0f)
 
-        val labMat = store.createPbrMaterial(metallic = 0.38f, roughness = 0.46f)
+        val labMat = store.createPbrMaterial(metallic = 0.22f, roughness = 0.48f)
         val (lVerts, lInds) = labBuilder.exportPosNormColor()
         val labEntity = store.createMeshEntity(
             lVerts, lInds, labMat,
@@ -253,16 +277,31 @@ class FilamentWorldScene(
         )
         scene.addEntity(labEntity)
 
-        // 2. Real Imported Hangar Props inside the Sealed Sci-Fi Lab Warehouse (non-overlapping)
-        val (labPlatTpl, labPlatInsts) = store.loadInstanced("models/cyber_platform.glb", 2, targetLengthMeters = 5.4f, castShadows = false)
-        // Center operative turntable platform (compute exact top height so operative stands flush)
-        labPlatInsts[0]?.let { store.placeStaticInstance(labPlatTpl, it, scene, lx, 0f, lz, extraScale = 0.72f) }
-        simulation.labPadTopY = (labPlatTpl.rawHeight * labPlatTpl.baseScale * 0.72f).coerceIn(0.35f, 1.4f)
+        val labEmissiveMat = store.createPbrMaterial(unlit = true)
+        val (leVerts, leInds) = labEmissiveBuilder.exportPosNormColor()
+        val labEmissiveEntity = store.createMeshEntity(
+            leVerts, leInds, labEmissiveMat,
+            floatArrayOf(lx, 6.2f, lz - 2f),
+            floatArrayOf(25f, 8f, 22f),
+            castShadow = false, receiveShadow = false
+        )
+        scene.addEntity(labEmissiveEntity)
+
+        // 2. Real Imported Hangar Props inside the Sealed Sci-Fi Lab Warehouse (explicit height stops distortion!)
+        val (labPlatTpl, labPlatInsts) = store.loadInstanced(
+            "models/cyber_platform.glb", 2,
+            targetLengthMeters = 5.4f,
+            targetHeightMeters = 0.50f,
+            castShadows = false
+        )
+        // Center operative turntable platform
+        labPlatInsts[0]?.let { store.placeStaticInstance(labPlatTpl, it, scene, lx, 0f, lz, extraScale = 0.85f) }
+        simulation.labPadTopY = labPlatTpl.rawHeight * labPlatTpl.baseScaleY * 0.85f
         simulation.syncLobbyPreviewPosition()
 
         // Rear Helicopter Landing Pad Stand (clear at lz - 12.6)
-        labPlatInsts[1]?.let { store.placeStaticInstance(labPlatTpl, it, scene, lx + 0.5f, 0f, lz - 12.6f, extraScale = 1.95f) }
-        labHeliStandTopY = (labPlatTpl.rawHeight * labPlatTpl.baseScale * 1.95f - 0.05f).coerceIn(0.8f, 2.2f)
+        labPlatInsts[1]?.let { store.placeStaticInstance(labPlatTpl, it, scene, lx + 0.5f, 0f, lz - 12.6f, extraScale = 1.80f) }
+        labHeliStandTopY = (labPlatTpl.rawHeight * labPlatTpl.baseScaleY * 1.80f - 0.02f).coerceAtLeast(0.45f)
 
         val (labPodTpl, labPodInsts) = store.loadInstanced("models/scifi_pod.glb", 3, targetHeightMeters = 3.8f, castShadows = false)
         labPodInsts[0]?.let { store.placeStaticInstance(labPodTpl, it, scene, lx - 17.5f, 0f, lz - 8.5f, rotYDeg = 35f) }
@@ -353,9 +392,15 @@ class FilamentWorldScene(
         // Desert highway junction at (65, 115)
         roadIntersections.add(floatArrayOf(65f, 115f))
 
-        val (r4Tpl, r4Inst) = store.loadInstanced("models/street_4way.glb", roadIntersections.size, targetLengthMeters = 12f, castShadows = false)
+        val (r4Tpl, r4Inst) = store.loadInstanced(
+            "models/street_4way.glb", roadIntersections.size,
+            targetLengthMeters = 12f,
+            targetHeightMeters = 0.045f,
+            castShadows = false
+        )
         roadIntersections.forEachIndexed { idx, p ->
-            r4Inst[idx]?.let { store.placeStaticInstance(r4Tpl, it, scene, p[0], TerrainSampler.getGroundHeight(p[0], p[1]) + 0.05f, p[1]) }
+            val gy = TerrainSampler.getGroundHeight(p[0], p[1])
+            r4Inst[idx]?.let { store.placeStaticInstance(r4Tpl, it, scene, p[0], gy - 0.005f, p[1]) }
         }
 
         val straightRoads = ArrayList<FloatArray>() // (x, z, rotY)
@@ -383,15 +428,27 @@ class FilamentWorldScene(
             straightRoads.add(floatArrayOf(65f, hz, 0f))
             hz += 12f
         }
-        val (rStrTpl, rStrInst) = store.loadInstanced("models/street_straight.glb", straightRoads.size, targetLengthMeters = 12f, castShadows = false)
+        val (rStrTpl, rStrInst) = store.loadInstanced(
+            "models/street_straight.glb", straightRoads.size,
+            targetLengthMeters = 12f,
+            targetHeightMeters = 0.045f,
+            castShadows = false
+        )
         straightRoads.forEachIndexed { idx, p ->
-            rStrInst[idx]?.let { store.placeStaticInstance(rStrTpl, it, scene, p[0], TerrainSampler.getGroundHeight(p[0], p[1]) + 0.05f, p[1], rotYDeg = p[2]) }
+            val gy = TerrainSampler.getGroundHeight(p[0], p[1])
+            rStrInst[idx]?.let { store.placeStaticInstance(rStrTpl, it, scene, p[0], gy - 0.005f, p[1], rotYDeg = p[2]) }
         }
 
         val bridgePts = listOf(floatArrayOf(0f, -74f, 0f), floatArrayOf(-74f, -48f, 90f), floatArrayOf(-26f, -96f, 90f))
-        val (brTpl, brInst) = store.loadInstanced("models/street_bridge.glb", bridgePts.size, targetLengthMeters = 26f, castShadows = false)
+        val (brTpl, brInst) = store.loadInstanced(
+            "models/street_bridge.glb", bridgePts.size,
+            targetLengthMeters = 18f,
+            targetHeightMeters = 4.6f,
+            castShadows = false
+        )
         bridgePts.forEachIndexed { idx, p ->
-            brInst[idx]?.let { store.placeStaticInstance(brTpl, it, scene, p[0], 14f, p[1], rotYDeg = p[2]) }
+            val gy = TerrainSampler.getGroundHeight(p[0], p[1])
+            brInst[idx]?.let { store.placeStaticInstance(brTpl, it, scene, p[0], gy, p[1], rotYDeg = p[2]) }
         }
 
         // Illuminated Street Lamps lining avenues, Desert Highway & Industrial Helipad (solid pole colliders + dynamic lighting)
@@ -417,7 +474,7 @@ class FilamentWorldScene(
             streetLampLightPositions.add(floatArrayOf(p[0], gy + 5.6f, p[1]))
         }
         val (bulbV, bulbI) = bulbBuilder.exportPosNormColor()
-        val bulbMat = store.createPbrMaterial(metallic = 0f, roughness = 0.2f, emissiveR = 0.75f, emissiveG = 0.94f, emissiveB = 1.0f)
+        val bulbMat = store.createPbrMaterial(unlit = true, baseR = 0.85f, baseG = 0.96f, baseB = 1.0f)
         val mergedBulbsEnt = store.createMeshEntity(
             bulbV, bulbI, bulbMat,
             floatArrayOf(0f, 5f, 0f), floatArrayOf(220f, 25f, 220f),
@@ -441,8 +498,13 @@ class FilamentWorldScene(
             floatArrayOf(-85f, 146f, 0f), floatArrayOf(-148f, 115f, 0f),
             floatArrayOf(36f, -36f, 0f) // Metropolis Helicopter Landing Stand
         )
-        val (platTpl, platInst) = store.loadInstanced("models/cyber_platform.glb", platCoords.size, targetLengthMeters = 24f, castShadows = false)
-        metropolisHeliPadHeight = (platTpl.rawHeight * platTpl.baseScale * 0.58f - 0.04f).coerceIn(0.6f, 1.6f)
+        val (platTpl, platInst) = store.loadInstanced(
+            "models/cyber_platform.glb", platCoords.size,
+            targetLengthMeters = 24f,
+            targetHeightMeters = 0.85f,
+            castShadows = false
+        )
+        metropolisHeliPadHeight = (platTpl.rawHeight * platTpl.baseScaleY * 0.58f - 0.02f).coerceAtLeast(0.4f)
         platCoords.forEachIndexed { idx, p ->
             val gy = TerrainSampler.getGroundHeight(p[0], p[1])
             val exScale = if (idx == 4) 0.58f else 1.0f
@@ -695,14 +757,17 @@ class FilamentWorldScene(
 
     private fun buildProjectileGrenadeAndMarkerMeshes() {
         val boltBuilder = MeshBuilder(48).apply {
-            addBox(0f, 0f, 0f, 0.14f, 0.14f, 0.85f, 0.35f, 0.92f, 1.0f)
+            addBox(0f, 0f, 0f, 0.18f, 0.18f, 1.25f, 1.0f, 1.0f, 1.0f)
         }
         val (bVerts, bInds) = boltBuilder.exportPosNormColor()
-        val boltMat = store.createPbrMaterial(metallic = 0.1f, roughness = 0.2f, emissiveR = 0.4f, emissiveG = 0.9f, emissiveB = 1.0f)
+        boltMatCarbine = store.createPbrMaterial(unlit = true, baseR = 0.22f, baseG = 0.94f, baseB = 1.0f)
+        boltMatScatter = store.createPbrMaterial(unlit = true, baseR = 1.0f, baseG = 0.60f, baseB = 0.14f)
+        boltMatRail = store.createPbrMaterial(unlit = true, baseR = 0.36f, baseG = 1.0f, baseB = 0.62f)
+        boltMatEnemy = store.createPbrMaterial(unlit = true, baseR = 1.0f, baseG = 0.22f, baseB = 0.20f)
         for (i in projectileEntities.indices) {
             projectileEntities[i] = store.createMeshEntity(
-                bVerts, bInds, boltMat,
-                floatArrayOf(0f, 0f, 0f), floatArrayOf(0.5f, 0.5f, 0.5f),
+                bVerts, bInds, boltMatCarbine,
+                floatArrayOf(0f, 0f, 0f), floatArrayOf(0.8f, 0.8f, 0.8f),
                 castShadow = false, receiveShadow = false
             )
             scene.addEntity(projectileEntities[i])
@@ -710,14 +775,14 @@ class FilamentWorldScene(
         }
 
         val grenBuilder = MeshBuilder(48).apply {
-            addSphere(0f, 0f, 0f, 0.24f, 6, 8, 1.0f, 0.45f, 0.12f)
+            addSphere(0f, 0f, 0f, 0.28f, 6, 8, 1.0f, 1.0f, 1.0f)
         }
         val (gVerts, gInds) = grenBuilder.exportPosNormColor()
-        val grenMat = store.createPbrMaterial(metallic = 0.2f, roughness = 0.25f, emissiveR = 1.0f, emissiveG = 0.45f, emissiveB = 0.12f)
+        val grenMat = store.createPbrMaterial(unlit = true, baseR = 1.0f, baseG = 0.56f, baseB = 0.14f)
         for (i in grenadeEntities.indices) {
             grenadeEntities[i] = store.createMeshEntity(
                 gVerts, gInds, grenMat,
-                floatArrayOf(0f, 0f, 0f), floatArrayOf(0.4f, 0.4f, 0.4f),
+                floatArrayOf(0f, 0f, 0f), floatArrayOf(0.5f, 0.5f, 0.5f),
                 castShadow = false, receiveShadow = false
             )
             scene.addEntity(grenadeEntities[i])
@@ -725,43 +790,46 @@ class FilamentWorldScene(
         }
 
         val fxBuilder = MeshBuilder(48).apply {
-            addSphere(0f, 0f, 0f, 1f, 5, 6, 1.0f, 0.72f, 0.25f)
+            addSphere(0f, 0f, 0f, 1f, 6, 8, 1.0f, 1.0f, 1.0f)
         }
         val (fVerts, fInds) = fxBuilder.exportPosNormColor()
-        val fxMat = store.createPbrMaterial(metallic = 0.1f, roughness = 0.3f, emissiveR = 1.0f, emissiveG = 0.65f, emissiveB = 0.2f)
+        fxMatFireCore = store.createPbrMaterial(unlit = true, baseR = 1.0f, baseG = 0.94f, baseB = 0.52f)
+        fxMatFireBurst = store.createPbrMaterial(unlit = true, baseR = 1.0f, baseG = 0.44f, baseB = 0.08f)
+        fxMatSpark = store.createPbrMaterial(unlit = true, baseR = 1.0f, baseG = 0.82f, baseB = 0.28f)
+        fxMatWeather = store.createPbrMaterial(unlit = true, baseR = 0.80f, baseG = 0.88f, baseB = 0.98f)
         for (i in particleEntities.indices) {
             particleEntities[i] = store.createMeshEntity(
-                fVerts, fInds, fxMat,
-                floatArrayOf(0f, 0f, 0f), floatArrayOf(1f, 1f, 1f),
+                fVerts, fInds, fxMatFireBurst,
+                floatArrayOf(0f, 0f, 0f), floatArrayOf(1.2f, 1.2f, 1.2f),
                 castShadow = false, receiveShadow = false
             )
             scene.addEntity(particleEntities[i])
             store.setEntityTransform(particleEntities[i], 0f, -500f, 0f, 0f)
         }
 
-        // Cool atmospheric sci-fi smoke / impact dust / explosion plume pool
+        // Warm fire-illuminated explosion smoke / dust puffs (never pitch black!)
         val smokeBuilder = MeshBuilder(48).apply {
-            addSphere(0f, 0f, 0f, 1f, 5, 6, 0.45f, 0.65f, 0.80f)
+            addSphere(0f, 0f, 0f, 1f, 5, 7, 1.0f, 1.0f, 1.0f)
         }
         val (sVerts, sInds) = smokeBuilder.exportPosNormColor()
-        val smokeMat = store.createPbrMaterial(metallic = 0.0f, roughness = 0.96f, emissiveR = 0.16f, emissiveG = 0.26f, emissiveB = 0.38f)
+        val smokeMat = store.createPbrMaterial(unlit = true, baseR = 0.52f, baseG = 0.46f, baseB = 0.42f)
         for (i in smokeParticleEntities.indices) {
             smokeParticleEntities[i] = store.createMeshEntity(
                 sVerts, sInds, smokeMat,
-                floatArrayOf(0f, 0f, 0f), floatArrayOf(1f, 1f, 1f),
+                floatArrayOf(0f, 0f, 0f), floatArrayOf(1.2f, 1.2f, 1.2f),
                 castShadow = false, receiveShadow = false
             )
             scene.addEntity(smokeParticleEntities[i])
             store.setEntityTransform(smokeParticleEntities[i], 0f, -500f, 0f, 0f)
         }
 
-        val blueBuilder = MeshBuilder(48).apply { addSphere(0f, 0f, 0f, 0.16f, 4, 6, 0.15f, 0.90f, 1.0f) }
+        val blueBuilder = MeshBuilder(48).apply { addSphere(0f, 0f, 0f, 0.16f, 4, 6, 1.0f, 1.0f, 1.0f) }
         val (blV, blI) = blueBuilder.exportPosNormColor()
-        val blueMat = store.createPbrMaterial(metallic = 0f, roughness = 0.2f, emissiveR = 0.15f, emissiveG = 0.90f, emissiveB = 1.0f)
+        val blueMat = store.createPbrMaterial(unlit = true, baseR = 0.18f, baseG = 0.92f, baseB = 1.0f)
 
-        val redBuilder = MeshBuilder(48).apply { addSphere(0f, 0f, 0f, 0.16f, 4, 6, 1.0f, 0.25f, 0.28f) }
+        val redBuilder = MeshBuilder(48).apply { addSphere(0f, 0f, 0f, 0.16f, 4, 6, 1.0f, 1.0f, 1.0f) }
         val (rdV, rdI) = redBuilder.exportPosNormColor()
-        val redMat = store.createPbrMaterial(metallic = 0f, roughness = 0.2f, emissiveR = 1.0f, emissiveG = 0.25f, emissiveB = 0.28f)
+        val redMat = store.createPbrMaterial(unlit = true, baseR = 1.0f, baseG = 0.25f, baseB = 0.28f)
 
         for (i in 0 until 14) {
             blueTeamMarkers[i] = store.createMeshEntity(blV, blI, blueMat, floatArrayOf(0f, 0f, 0f), floatArrayOf(0.3f, 0.3f, 0.3f))
@@ -819,7 +887,7 @@ class FilamentWorldScene(
             val isStill = isLobby || (speedSq < 1.2f && simulation.isGrounded)
             val breathAmt = if (isStill) 1.0f else 0.15f
             val aimWeight = when {
-                isLobby -> 0.55f
+                isLobby -> 0f
                 isShootingOrAiming -> (simulation.shootStanceTimer / 0.35f).coerceIn(0f, 1f).coerceAtLeast(if (simulation.input.aiming) 1f else 0f)
                 else -> 0f
             }
@@ -907,7 +975,7 @@ class FilamentWorldScene(
             return
         }
 
-        // 2. Update Bots + Distance-Culled Animations + Team Indicators
+        // 2. Update Bots + Upright Idle Animation + Distance-Culled Updates + Team Indicators
         val camX = simulation.camX
         val camZ = simulation.camZ
         for (i in simulation.bots.indices) {
@@ -917,6 +985,7 @@ class FilamentWorldScene(
             if (!visible) {
                 if (prevBotVisible[i]) {
                     prevBotVisible[i] = false
+                    botInitialized[i] = false
                     store.setEntityTransform(handle.rootEntity, 0f, -500f, 0f, 0f, scale = 0.001f)
                     store.setEntityTransform(blueTeamMarkers[i], 0f, -500f, 0f, 0f)
                     store.setEntityTransform(redTeamMarkers[i], 0f, -500f, 0f, 0f)
@@ -928,18 +997,23 @@ class FilamentWorldScene(
             val dxC = bot.x - camX
             val dzC = bot.z - camZ
             val distSq = dxC * dxC + dzC * dzC
-            val animateThisFrame = distSq < 48f * 48f || (distSq < 95f * 95f && frameParity == 0)
+            val animateThisFrame = !botInitialized[i] || distSq < 56f * 56f || (distSq < 110f * 110f && frameParity == 0)
+            botInitialized[i] = true
 
             if (!bot.alive) {
-                if (animateThisFrame) handle.updateAnimation(listOf("Death", "Dead", "Die", "Idle"), dt)
-                val fallAngle = (bot.deathTimer * 180f).coerceAtMost(88f)
+                if (animateThisFrame) {
+                    handle.updateAnimation(
+                        clipKeywords = listOf("Death", "Dead", "Die", "Idle"),
+                        dt = dt,
+                        playbackMode = AnimPlaybackMode.CLAMP_ONCE
+                    )
+                }
                 store.setEntityTransform(
                     rootEntity = handle.rootEntity,
                     x = bot.x,
-                    y = bot.y + 0.25f,
+                    y = bot.y + handle.groundOffsetY * 0.08f,
                     z = bot.z,
                     rotYDeg = bot.yawDeg,
-                    rotXDeg = fallAngle,
                     scale = handle.baseScale,
                     centerOffsetX = handle.centerOffsetX,
                     centerOffsetZ = handle.centerOffsetZ
@@ -950,17 +1024,23 @@ class FilamentWorldScene(
             }
 
             if (animateThisFrame) {
-                val clips = when {
-                    bot.fireTimer < 0.25f && bot.hasVisualTarget -> listOf("Shoot", "Attack", "Run")
-                    bot.aiState.name == "IDLE" -> listOf("Idle", "Walk")
-                    else -> listOf("Walk", "Run", "Idle")
+                val isShooting = bot.fireTimer < 0.28f && bot.hasVisualTarget
+                val (clips, mode) = when {
+                    isShooting -> listOf("Shoot", "Attack", "Idle") to AnimPlaybackMode.PING_PONG_HALF
+                    !bot.isMoving -> listOf("Idle", "Walk") to AnimPlaybackMode.PING_PONG_HALF
+                    else -> listOf("Walk", "Run", "Idle") to AnimPlaybackMode.LOOP
                 }
-                handle.updateAnimation(clips, if (distSq < 48f * 48f) dt else dt * 2f)
+                handle.updateAnimation(
+                    clipKeywords = clips,
+                    dt = if (distSq < 56f * 56f) dt else dt * 2f,
+                    playbackMode = mode
+                )
             }
+            val droneHoverY = if (i % 5 != 4 && i % 3 == 1) 1.15f else 0f
             store.setEntityTransform(
                 rootEntity = handle.rootEntity,
                 x = bot.x,
-                y = bot.y + handle.groundOffsetY,
+                y = bot.y + handle.groundOffsetY + droneHoverY,
                 z = bot.z,
                 rotYDeg = bot.yawDeg,
                 scale = handle.baseScale,
@@ -968,7 +1048,7 @@ class FilamentWorldScene(
                 centerOffsetZ = handle.centerOffsetZ
             )
 
-            val markerY = bot.y + if (bot.archetype == BotArchetype.HEAVY) 3.7f else 2.45f
+            val markerY = bot.y + droneHoverY + if (bot.archetype == BotArchetype.HEAVY) 3.7f else 2.45f
             if (bot.team == TeamSide.BLUE) {
                 store.setEntityTransform(blueTeamMarkers[i], bot.x, markerY, bot.z, 0f)
                 store.setEntityTransform(redTeamMarkers[i], 0f, -500f, 0f, 0f)
@@ -1063,11 +1143,31 @@ class FilamentWorldScene(
             store.setEntityTransform(handle.rootEntity, x, y, z, yaw, scale = handle.baseScale)
         }
 
-        // 5. Projectiles, Grenades & FX Particles (only touch active or newly-deactivated entities!)
+        // 5. Glowing Projectiles, Grenades & Fiery FX Particles
+        val rm = engine.renderableManager
         for (i in simulation.projectiles.indices) {
             val p = simulation.projectiles[i]
             if (p.active) {
                 prevProjActive[i] = true
+                val targetKind = when {
+                    p.shooterId != -1 && p.shooterTeam != TeamSide.BLUE -> 3
+                    p.weaponType == WeaponType.PLASMA_SCATTER -> 1
+                    p.weaponType == WeaponType.RAIL_LANCE -> 2
+                    else -> 0
+                }
+                if (projMatKind[i] != targetKind) {
+                    projMatKind[i] = targetKind
+                    val ri = rm.getInstance(projectileEntities[i])
+                    if (ri != 0) {
+                        val mat = when (targetKind) {
+                            1 -> boltMatScatter
+                            2 -> boltMatRail
+                            3 -> boltMatEnemy
+                            else -> boltMatCarbine
+                        }
+                        rm.setMaterialInstanceAt(ri, 0, mat)
+                    }
+                }
                 store.setEntityTransform(projectileEntities[i], p.x, p.y, p.z, p.yawDeg, p.pitchDeg)
             } else if (prevProjActive[i]) {
                 prevProjActive[i] = false
@@ -1078,7 +1178,7 @@ class FilamentWorldScene(
             val g = simulation.grenades[i]
             if (g.active) {
                 prevGrenActive[i] = true
-                store.setEntityTransform(grenadeEntities[i], g.x, g.y, g.z, 0f)
+                store.setEntityTransform(grenadeEntities[i], g.x, g.y, g.z, (t * 240f) % 360f, (t * 180f) % 360f)
             } else if (prevGrenActive[i]) {
                 prevGrenActive[i] = false
                 store.setEntityTransform(grenadeEntities[i], 0f, -500f, 0f, 0f)
@@ -1088,6 +1188,7 @@ class FilamentWorldScene(
     }
 
     private fun syncParticlePools() {
+        val rm = engine.renderableManager
         for (i in simulation.particles.indices) {
             val fx = simulation.particles[i]
             if (!fx.active) {
@@ -1099,7 +1200,7 @@ class FilamentWorldScene(
                     prevSmokeActive[i] = false
                     store.setEntityTransform(smokeParticleEntities[i], 0f, -500f, 0f, 0f)
                 }
-            } else if (fx.isSmoke) {
+            } else if (fx.isSmoke || fx.fxKind == 2) {
                 val progress = 1f - (fx.life / fx.maxLife).coerceIn(0f, 1f)
                 val s = fx.size * (0.65f + progress * 1.45f) * (1f - progress * 0.45f)
                 prevSmokeActive[i] = true
@@ -1109,7 +1210,36 @@ class FilamentWorldScene(
                     store.setEntityTransform(particleEntities[i], 0f, -500f, 0f, 0f)
                 }
             } else {
-                val s = fx.size * (fx.life / fx.maxLife).coerceIn(0.25f, 1f)
+                val progress = 1f - (fx.life / fx.maxLife).coerceIn(0f, 1f)
+                val targetKind: Int
+                val s: Float
+                when (fx.fxKind) {
+                    1 -> { // Fiery Explosion Core -> Blazing Orange Flame Plume
+                        targetKind = if (progress < 0.36f) 0 else 1
+                        s = fx.size * (0.55f + progress * 1.45f) * (1f - progress * 0.35f)
+                    }
+                    3 -> { // Weather streak
+                        targetKind = 3
+                        s = fx.size
+                    }
+                    else -> { // Muzzle flash / spark
+                        targetKind = 2
+                        s = fx.size * (fx.life / fx.maxLife).coerceIn(0.25f, 1f)
+                    }
+                }
+                if (partMatKind[i] != targetKind) {
+                    partMatKind[i] = targetKind
+                    val ri = rm.getInstance(particleEntities[i])
+                    if (ri != 0) {
+                        val mat = when (targetKind) {
+                            0 -> fxMatFireCore
+                            1 -> fxMatFireBurst
+                            3 -> fxMatWeather
+                            else -> fxMatSpark
+                        }
+                        rm.setMaterialInstanceAt(ri, 0, mat)
+                    }
+                }
                 prevPartActive[i] = true
                 store.setEntityTransform(particleEntities[i], fx.x, fx.y, fx.z, 0f, scale = s)
                 if (prevSmokeActive[i]) {

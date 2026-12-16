@@ -110,10 +110,14 @@ fun ObaGameRoot(viewModel: ObaViewModel = viewModel()) {
             HudLayoutEditorOverlay(
                 initialLayout = settings.hudLayout,
                 onSave = { updated ->
+                    viewModel.playUiConfirm()
                     viewModel.saveHudLayout(updated)
                     editingHudLayout = false
                 },
-                onCancel = { editingHudLayout = false }
+                onCancel = {
+                    viewModel.playUiBack()
+                    editingHudLayout = false
+                }
             )
         } else {
             when (screenState) {
@@ -131,6 +135,10 @@ fun ObaGameRoot(viewModel: ObaViewModel = viewModel()) {
                         onSelectQuality = viewModel::selectQuality,
                         onSelectTimePreset = viewModel::selectTimePreset,
                         onSelectWeather = viewModel::selectWeather,
+                        onSoundEnabledChange = viewModel::setSoundEnabled,
+                        onSfxVolumeChange = viewModel::setSfxVolume,
+                        onPlayUiClick = viewModel::playUiClick,
+                        onPlayUiBack = viewModel::playUiBack,
                         onOpenHudEditor = { editingHudLayout = true },
                         onDeploy = viewModel::deploy
                     )
@@ -157,6 +165,8 @@ fun ObaGameRoot(viewModel: ObaViewModel = viewModel()) {
                         onSelectWeather = viewModel::selectWeather,
                         onSensitivityChange = viewModel::setLookSensitivity,
                         onHapticsChange = viewModel::setHapticsEnabled,
+                        onSoundEnabledChange = viewModel::setSoundEnabled,
+                        onSfxVolumeChange = viewModel::setSfxVolume,
                         onTrainingMovingChange = viewModel::setTrainingMovingTargets,
                         onOpenHudEditor = { editingHudLayout = true },
                         onResume = viewModel::resumeGame,

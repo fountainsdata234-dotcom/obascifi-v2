@@ -123,6 +123,7 @@ class BotEntity {
     var pathLen = 0
     var pathIdx = 0
     var repathTimer = 0f
+    var isMoving = false
 }
 
 class GrenadeProjectile {
@@ -283,6 +284,7 @@ class BotAiController {
         for (bot in bots) {
             if (!bot.active) continue
             bot.hitFlash = (bot.hitFlash - dt * 5f).coerceAtLeast(0f)
+            bot.isMoving = false
 
             if (!bot.alive) {
                 bot.aiState = BotAiState.DEAD
@@ -301,6 +303,7 @@ class BotAiController {
             if (bot.stationaryTarget) {
                 bot.aiState = BotAiState.IDLE
                 bot.radarExposeTimer = (bot.radarExposeTimer - dt).coerceAtLeast(0f)
+                bot.y = TerrainSampler.getSupportSurfaceHeight(bot.x, bot.y, bot.z, colliders)
                 continue
             }
 
@@ -752,8 +755,11 @@ class BotAiController {
             val resolved = resolveBotCollision(bot.x + sx, bot.y, bot.z + sz, 0.70f, colliders)
             bot.x = resolved.first.coerceIn(-222f, 222f)
             bot.z = resolved.second.coerceIn(-222f, 222f)
-            bot.y = TerrainSampler.getGroundHeight(bot.x, bot.z)
+            bot.y = TerrainSampler.getSupportSurfaceHeight(bot.x, bot.y, bot.z, colliders)
             bot.walkPhase += dt * moveSpeed * 1.1f
+            bot.isMoving = true
+        } else {
+            bot.y = TerrainSampler.getSupportSurfaceHeight(bot.x, bot.y, bot.z, colliders)
         }
 
         // Combat Firing & Limited Grenade Throw

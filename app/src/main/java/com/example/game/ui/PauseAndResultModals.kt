@@ -58,6 +58,8 @@ fun PauseSettingsModal(
     onSelectWeather: (WeatherMode) -> Unit,
     onSensitivityChange: (Float) -> Unit,
     onHapticsChange: (Boolean) -> Unit,
+    onSoundEnabledChange: (Boolean) -> Unit = {},
+    onSfxVolumeChange: (Float) -> Unit = {},
     onTrainingMovingChange: (Boolean) -> Unit,
     onOpenHudEditor: () -> Unit,
     onResume: () -> Unit,
@@ -67,7 +69,7 @@ fun PauseSettingsModal(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(ObsidianVoid.copy(alpha = 0.78f))
+            .background(ObsidianVoid.copy(alpha = 0.80f))
             .windowInsetsPadding(WindowInsets.safeDrawing)
             .padding(20.dp),
         contentAlignment = Alignment.Center
@@ -76,9 +78,9 @@ fun PauseSettingsModal(
             modifier = Modifier
                 .widthIn(max = 680.dp)
                 .fillMaxWidth(),
-            shape = RoundedCornerShape(14.dp),
+            shape = RoundedCornerShape(16.dp),
             color = SlateSurface,
-            border = BorderStroke(1.dp, TitaniumBorder)
+            border = BorderStroke(1.2.dp, TitaniumBorder)
         ) {
             Column(
                 modifier = Modifier
@@ -120,6 +122,20 @@ fun PauseSettingsModal(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
+                            Text("SFX", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+                            Switch(
+                                checked = settings.soundEnabled,
+                                onCheckedChange = onSoundEnabledChange,
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = ObsidianVoid,
+                                    checkedTrackColor = ShieldEmerald
+                                )
+                            )
+                        }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
                             Text("HAPTICS", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
                             Switch(
                                 checked = settings.hapticsEnabled,
@@ -154,27 +170,56 @@ fun PauseSettingsModal(
                     onClickIndex = { onSelectWeather(WeatherMode.entries[it]) }
                 )
 
-                Column {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text("LOOK SENSITIVITY", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
-                        Text(
-                            text = "${String.format("%.1f", settings.lookSensitivity)}x",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = TacticalCyan
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(16.dp)
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text("LOOK SENSITIVITY", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+                            Text(
+                                text = "${String.format("%.1f", settings.lookSensitivity)}x",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TacticalCyan
+                            )
+                        }
+                        Slider(
+                            value = settings.lookSensitivity,
+                            onValueChange = onSensitivityChange,
+                            valueRange = 0.4f..2.2f,
+                            colors = SliderDefaults.colors(
+                                thumbColor = TacticalCyan,
+                                activeTrackColor = TacticalCyan
+                            )
                         )
                     }
-                    Slider(
-                        value = settings.lookSensitivity,
-                        onValueChange = onSensitivityChange,
-                        valueRange = 0.4f..2.2f,
-                        colors = SliderDefaults.colors(
-                            thumbColor = TacticalCyan,
-                            activeTrackColor = TacticalCyan
+
+                    Column(modifier = Modifier.weight(1f)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text("SFX VOLUME", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+                            Text(
+                                text = "${(settings.sfxVolume * 100).toInt()}%",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = ShieldEmerald
+                            )
+                        }
+                        Slider(
+                            value = settings.sfxVolume,
+                            onValueChange = onSfxVolumeChange,
+                            enabled = settings.soundEnabled,
+                            valueRange = 0f..1f,
+                            colors = SliderDefaults.colors(
+                                thumbColor = ShieldEmerald,
+                                activeTrackColor = ShieldEmerald
+                            )
                         )
-                    )
+                    }
                 }
 
                 Row(

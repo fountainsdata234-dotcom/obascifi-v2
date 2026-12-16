@@ -60,6 +60,7 @@ class Projectile {
     var active = false
     var shooterId = -1
     var shooterTeam = TeamSide.BLUE
+    var weaponType = WeaponType.PULSE_CARBINE
     var x = 0f; var y = 0f; var z = 0f
     var vx = 0f; var vy = 0f; var vz = 0f
     var yawDeg = 0f; var pitchDeg = 0f
@@ -71,6 +72,7 @@ class Projectile {
 class FxParticle {
     var active = false
     var isSmoke = false
+    var fxKind = 0 // 0=spark/muzzle, 1=fireball, 2=warm smoke, 3=weather
     var x = 0f; var y = 0f; var z = 0f
     var vx = 0f; var vy = 0f; var vz = 0f
     var size = 0.2f
@@ -169,7 +171,12 @@ class WorldSimulation {
     @Volatile private var lobbySpinVel = 0f
     @Volatile var lobbyFocus = com.example.game.model.LobbyZoneFocus.OPERATIVE
     @Volatile var labPadTopY = LAB_PAD_TOP_Y
-    private var smokeSpawnAccum = 0f
+
+    // Dynamic explosion point light flash state (consumed by ObaFilamentView)
+    var explosionFlashAlpha = 0f
+    var explosionFlashX = 0f
+    var explosionFlashY = 0f
+    var explosionFlashZ = 0f
 
     // Procedural animation & combat stance state
     var shootStanceTimer = 0f
@@ -239,8 +246,17 @@ class WorldSimulation {
     val birds = ArrayList<FlockBird>()
 
     var onMatchFinished: ((MatchResultSummary) -> Unit)? = null
-    var onWeaponFired: (() -> Unit)? = null
-    var onEnemyHit: (() -> Unit)? = null
+    var onPlayerFired: ((WeaponType) -> Unit)? = null
+    var onBotFired: ((Float) -> Unit)? = null
+    var onReloadStarted: ((WeaponType) -> Unit)? = null
+    var onEmptyClick: (() -> Unit)? = null
+    var onWeaponSwitched: (() -> Unit)? = null
+    var onGrenadeThrown: ((Float) -> Unit)? = null
+    var onExplosion: ((Float, Boolean) -> Unit)? = null
+    var onEnemyHit: ((Boolean) -> Unit)? = null
+    var onPlayerDamaged: (() -> Unit)? = null
+    var onFootstep: ((Boolean) -> Unit)? = null
+    private var emptyClickCooldown = 0f
 
     private var colliders: List<BoxCollider> = emptyList()
 
@@ -337,7 +353,7 @@ class WorldSimulation {
     private fun spawnPlayerAt(x: Float, z: Float, yawDeg: Float) {
         playerX = x
         playerZ = z
-        playerY = TerrainSampler.getGroundHeight(x, z)
+        playerY = getSupportSurfaceHeight(x, 10f, z)
         playerVx = 0f; playerVy = 0f; playerVz = 0f
         playerYawDeg = yawDeg
         cameraPitchDeg = 12f
@@ -455,23 +471,28 @@ class WorldSimulation {
                 canRespawn = matchManager.allowsMidMatchRespawn(),
                 allowFire = inActiveCombat,
                 onFireShot = { bot, ox, oy, oz, dx, dy, dz ->
-                    val r = if (bot.team == TeamSide.BLUE) 0.2f else 1.0f
-                    val g = if (bot.team == TeamSide.BLUE) 0.88f else 0.26f
-                    val b = if (bot.team == TeamSide.BLUE) 1.0f else 0.24f
+                    val isBlue = bot.team == TeamSide.BLUE
+                    val r = if (isBlue) 0.25f else 1.0f
+                    val g = if (isBlue) 0.90f else 0.24f
+                    val b = if (isBlue) 1.0f else 0.22f
                     val dmg = bot.weapon.damage * (0.42f + settings.difficulty.accuracy * 0.28f)
                     spawnProjectile(
                         shooterId = bot.id,
                         shooterTeam = bot.team,
+                        weaponType = bot.weapon,
                         x = ox, y = oy, z = oz,
                         dx = dx, dy = dy, dz = dz,
                         speed = bot.weapon.projectileSpeed * 0.65f,
                         damage = dmg,
                         r = r, g = g, b = b
                     )
+                    spawnMuzzleOrJetParticle(ox, oy, oz, r, g, b)
                     botAi.emitSound(bot.id, bot.team, SoundType.GUNSHOT, ox, oy, oz)
+                    onBotFired?.invoke(distToPlayer(ox, oz))
                 },
                 onThrowGrenade = { bot, tx, ty, tz ->
                     throwGrenadeArc(bot.id, bot.team, bot.x, bot.y + 1.5f, bot.z, tx, ty + 0.5f, tz)
+                    onGrenadeThrown?.invoke(distToPlayer(bot.x, bot.z))
                 },
                 onRequestRespawn = { bot ->
                     matchManager.respawnBot(bot, playerX, playerZ, bots, navGraph, colliders)
@@ -580,6 +601,7 @@ class WorldSimulation {
         hitMarkerTimer = (hitMarkerTimer - dt).coerceAtLeast(0f)
         damageFlashTimer = (damageFlashTimer - dt).coerceAtLeast(0f)
         fireCooldown = (fireCooldown - dt).coerceAtLeast(0f)
+        emptyClickCooldown = (emptyClickCooldown - dt).coerceAtLeast(0f)
         recoilAmount = (recoilAmount - dt * 5f).coerceAtLeast(0f)
         playerGrenadeCooldown = (playerGrenadeCooldown - dt).coerceAtLeast(0f)
         shootStanceTimer = if (input.firing || input.aiming) 1.25f else (shootStanceTimer - dt).coerceAtLeast(0f)
@@ -602,12 +624,14 @@ class WorldSimulation {
                 ammo = req.magSize
                 reloadTimer = 0f
                 fireCooldown = 0.2f
+                onWeaponSwitched?.invoke()
             }
             input.requestedWeapon = null
         }
 
         if (input.reloadRequested && reloadTimer <= 0f && ammo < currentWeapon.magSize) {
             reloadTimer = currentWeapon.reloadSec
+            onReloadStarted?.invoke(currentWeapon)
         }
         input.reloadRequested = false
 
@@ -652,6 +676,7 @@ class WorldSimulation {
                     if (footstepTimer <= 0f) {
                         footstepTimer = if (input.sprint) 0.34f else 0.55f
                         botAi.emitSound(-1, matchManager.playerTeam, SoundType.FOOTSTEP, playerX, playerY, playerZ)
+                        onFootstep?.invoke(input.sprint)
                     }
                 }
             }
@@ -709,7 +734,12 @@ class WorldSimulation {
                 if (ammo > 0) {
                     firePlayerWeapon()
                 } else {
+                    if (emptyClickCooldown <= 0f) {
+                        emptyClickCooldown = 0.32f
+                        onEmptyClick?.invoke()
+                    }
                     reloadTimer = currentWeapon.reloadSec
+                    onReloadStarted?.invoke(currentWeapon)
                 }
             }
             if (input.grenadeRequested) {
@@ -721,6 +751,7 @@ class WorldSimulation {
                     val tz = playerZ + fwdZ * 22f
                     val ty = TerrainSampler.getGroundHeight(tx, tz)
                     throwGrenadeArc(-1, matchManager.playerTeam, playerX, playerY + 1.5f, playerZ, tx, ty, tz)
+                    onGrenadeThrown?.invoke(0f)
                 }
             }
         } else {
@@ -750,15 +781,6 @@ class WorldSimulation {
         playerZ = LAB_CENTER_Z
         playerY = labPadTopY
         updateLobbyCamera(dt)
-
-        // Atmospheric reactor cryo-mist inside the sealed sci-fi lab warehouse
-        smokeSpawnAccum += dt
-        if (smokeSpawnAccum >= 0.14f) {
-            smokeSpawnAccum = 0f
-            val sx = LAB_CENTER_X + (Random.nextFloat() - 0.5f) * 14f
-            val sz = LAB_CENTER_Z - 3.0f + (Random.nextFloat() - 0.5f) * 12f
-            spawnSmokeParticle(sx, 0.25f, sz)
-        }
     }
 
     private fun updateLobbyCamera(dt: Float = 1f) {
@@ -827,7 +849,7 @@ class WorldSimulation {
         fireCooldown = currentWeapon.fireIntervalSec
         recoilAmount = 1f
         shootStanceTimer = 1.25f
-        onWeaponFired?.invoke()
+        onPlayerFired?.invoke(currentWeapon)
 
         val dirX = camLookX - camX
         val dirY = camLookY - camY
@@ -853,7 +875,7 @@ class WorldSimulation {
         val baseDirX = bdx / bLen; val baseDirY = bdy / bLen; val baseDirZ = bdz / bLen
 
         spawnMuzzleOrJetParticle(muzX, muzY, muzZ, currentWeapon.colorR, currentWeapon.colorG, currentWeapon.colorB)
-        spawnMuzzleOrJetParticle(muzX + baseDirX * 0.14f, muzY + baseDirY * 0.14f, muzZ + baseDirZ * 0.14f, 1.0f, 0.85f, 0.35f)
+        spawnMuzzleOrJetParticle(muzX + baseDirX * 0.14f, muzY + baseDirY * 0.14f, muzZ + baseDirZ * 0.14f, 1.0f, 0.88f, 0.42f)
         botAi.emitSound(-1, matchManager.playerTeam, SoundType.GUNSHOT, playerX, playerY, playerZ)
 
         for (p in 0 until currentWeapon.pellets) {
@@ -864,6 +886,7 @@ class WorldSimulation {
             spawnProjectile(
                 shooterId = -1,
                 shooterTeam = matchManager.playerTeam,
+                weaponType = currentWeapon,
                 x = muzX, y = muzY, z = muzZ,
                 dx = sx / sLen, dy = sy / sLen, dz = sz / sLen,
                 speed = currentWeapon.projectileSpeed,
@@ -874,6 +897,7 @@ class WorldSimulation {
 
         if (ammo == 0) {
             reloadTimer = currentWeapon.reloadSec
+            onReloadStarted?.invoke(currentWeapon)
         }
     }
 
@@ -915,8 +939,18 @@ class WorldSimulation {
     }
 
     private fun detonateGrenade(g: GrenadeProjectile) {
-        spawnImpactSparks(g.x, g.y + 0.4f, g.z, 1.0f, 0.55f, 0.15f, 18)
+        triggerExplosionFlash(g.x, g.y + 0.85f, g.z)
+        spawnExplosionFireball(g.x, g.y + 0.45f, g.z, count = 10, scale = 1.15f)
+        spawnImpactSparks(g.x, g.y + 0.4f, g.z, 1.0f, 0.58f, 0.15f, 16)
+        repeat(6) {
+            spawnSmokeParticle(
+                g.x + (Random.nextFloat() - 0.5f) * 1.8f,
+                g.y + 0.5f + Random.nextFloat() * 1.2f,
+                g.z + (Random.nextFloat() - 0.5f) * 1.8f
+            )
+        }
         botAi.emitSound(g.throwerId, g.team, SoundType.EXPLOSION, g.x, g.y, g.z)
+        onExplosion?.invoke(distToPlayer(g.x, g.z), false)
 
         val blastRadius = 7.5f
         if (matchManager.playerAlive && (g.team == TeamSide.NONE || g.team != matchManager.playerTeam) && g.throwerId != -1) {
@@ -1021,7 +1055,10 @@ class WorldSimulation {
                 }
                 if (p.x >= vx - hw && p.x <= vx + hw && p.z >= vz - hl && p.z <= vz + hl && p.y >= vy && p.y <= vy + v.bodyHeight) {
                     v.hp -= p.damage
-                    if (p.shooterId == -1) hitMarkerTimer = 0.14f
+                    if (p.shooterId == -1) {
+                        hitMarkerTimer = 0.14f
+                        onEnemyHit?.invoke(true)
+                    }
                     spawnImpactSparks(p.x, p.y, p.z, 1.0f, 0.72f, 0.22f, 8)
                     if (v.hp <= 0f) {
                         v.alive = false
@@ -1046,7 +1083,10 @@ class WorldSimulation {
                 val dx = p.x - hx; val dy = p.y - hy; val dz = p.z - hz
                 if (dx * dx + dy * dy + dz * dz < 22f) {
                     h.hp -= p.damage
-                    if (p.shooterId == -1) hitMarkerTimer = 0.16f
+                    if (p.shooterId == -1) {
+                        hitMarkerTimer = 0.16f
+                        onEnemyHit?.invoke(true)
+                    }
                     spawnImpactSparks(p.x, p.y, p.z, 1.0f, 0.75f, 0.25f, 9)
                     if (h.hp <= 0f) {
                         h.alive = false
@@ -1083,14 +1123,15 @@ class WorldSimulation {
                     )
                     if (p.shooterId == -1) {
                         hitMarkerTimer = 0.16f
-                        onEnemyHit?.invoke()
+                        onEnemyHit?.invoke(true)
                     }
                     spawnImpactSparks(p.x, p.y, p.z, p.r, p.g, p.b, 7)
                     p.active = false
                     consumed = true
                     if (bot.health <= 0f) {
                         matchManager.recordElimination(bot, p.shooterId, p.shooterTeam, victimWasPlayer = false)
-                        spawnImpactSparks(bot.x, bot.y + 1.1f, bot.z, 1.0f, 0.55f, 0.15f, 14)
+                        spawnExplosionFireball(bot.x, bot.y + 1.05f, bot.z, count = 4, scale = 0.65f)
+                        spawnImpactSparks(bot.x, bot.y + 1.1f, bot.z, 1.0f, 0.55f, 0.15f, 12)
                     }
                     break
                 }
@@ -1123,6 +1164,7 @@ class WorldSimulation {
         if (matchManager.mode == GameMode.TRAINING) return
         shieldDelay = 3.2f
         damageFlashTimer = 0.25f
+        onPlayerDamaged?.invoke()
         var remaining = dmg
         if (shield > 0f) {
             val absorbed = min(shield, remaining)
@@ -1187,6 +1229,9 @@ class WorldSimulation {
     }
 
     private fun updateParticles(dt: Float) {
+        if (explosionFlashAlpha > 0f) {
+            explosionFlashAlpha = (explosionFlashAlpha - dt * 3.2f).coerceAtLeast(0f)
+        }
         for (fx in particles) {
             if (!fx.active) continue
             fx.life -= dt
@@ -1203,6 +1248,7 @@ class WorldSimulation {
     private fun spawnProjectile(
         shooterId: Int,
         shooterTeam: TeamSide,
+        weaponType: WeaponType,
         x: Float, y: Float, z: Float,
         dx: Float, dy: Float, dz: Float,
         speed: Float, damage: Float,
@@ -1213,6 +1259,7 @@ class WorldSimulation {
                 p.active = true
                 p.shooterId = shooterId
                 p.shooterTeam = shooterTeam
+                p.weaponType = weaponType
                 p.x = x; p.y = y; p.z = z
                 p.vx = dx * speed; p.vy = dy * speed; p.vz = dz * speed
                 p.yawDeg = atan2(dx, dz) * 180f / PI.toFloat()
@@ -1225,6 +1272,40 @@ class WorldSimulation {
         }
     }
 
+    private fun triggerExplosionFlash(x: Float, y: Float, z: Float) {
+        explosionFlashAlpha = 1.0f
+        explosionFlashX = x
+        explosionFlashY = y
+        explosionFlashZ = z
+    }
+
+    private fun spawnExplosionFireball(x: Float, y: Float, z: Float, count: Int, scale: Float) {
+        var spawned = 0
+        for (fx in particles) {
+            if (!fx.active) {
+                fx.active = true
+                fx.isSmoke = false
+                fx.fxKind = 1
+                val ang = Random.nextFloat() * 2f * PI.toFloat()
+                val spd = (0.8f + Random.nextFloat() * 2.8f) * scale
+                fx.x = x + (Random.nextFloat() - 0.5f) * 0.65f * scale
+                fx.y = y + Random.nextFloat() * 0.45f * scale
+                fx.z = z + (Random.nextFloat() - 0.5f) * 0.65f * scale
+                fx.vx = cos(ang) * spd
+                fx.vy = (1.6f + Random.nextFloat() * 3.0f) * scale
+                fx.vz = sin(ang) * spd
+                fx.size = (0.85f + Random.nextFloat() * 0.95f) * scale
+                fx.maxLife = 0.42f + Random.nextFloat() * 0.24f
+                fx.life = fx.maxLife
+                fx.r = 1.0f
+                fx.g = 0.48f + Random.nextFloat() * 0.35f
+                fx.b = 0.08f
+                spawned++
+                if (spawned >= count) return
+            }
+        }
+    }
+
     private fun spawnSmokeParticle(x: Float, y: Float, z: Float) {
         val density = settings.quality.particleDensity
         if (Random.nextFloat() > density + 0.25f) return
@@ -1232,14 +1313,15 @@ class WorldSimulation {
             if (!fx.active) {
                 fx.active = true
                 fx.isSmoke = true
+                fx.fxKind = 2
                 fx.x = x; fx.y = y; fx.z = z
-                fx.vx = (Random.nextFloat() - 0.5f) * 0.9f
-                fx.vy = 0.85f + Random.nextFloat() * 0.95f
-                fx.vz = (Random.nextFloat() - 0.5f) * 0.9f
-                fx.size = 0.45f + Random.nextFloat() * 0.35f
-                fx.maxLife = 2.6f
-                fx.life = 2.6f
-                fx.r = 0.55f; fx.g = 0.74f; fx.b = 0.88f
+                fx.vx = (Random.nextFloat() - 0.5f) * 1.1f
+                fx.vy = 1.3f + Random.nextFloat() * 1.3f
+                fx.vz = (Random.nextFloat() - 0.5f) * 1.1f
+                fx.size = 0.65f + Random.nextFloat() * 0.55f
+                fx.maxLife = 2.0f
+                fx.life = 2.0f
+                fx.r = 0.42f; fx.g = 0.40f; fx.b = 0.38f
                 return
             }
         }
@@ -1250,11 +1332,12 @@ class WorldSimulation {
             if (!fx.active) {
                 fx.active = true
                 fx.isSmoke = false
+                fx.fxKind = 0
                 fx.x = x; fx.y = y; fx.z = z
                 fx.vx = (Random.nextFloat() - 0.5f) * 1.2f
                 fx.vy = (Random.nextFloat() - 0.3f) * 1.2f
                 fx.vz = (Random.nextFloat() - 0.5f) * 1.2f
-                fx.size = 0.24f
+                fx.size = 0.26f
                 fx.maxLife = 0.14f
                 fx.life = 0.14f
                 fx.r = r; fx.g = g; fx.b = b
@@ -1267,7 +1350,9 @@ class WorldSimulation {
         ex: Float, ey: Float, ez: Float,
         attackerId: Int, attackerTeam: TeamSide, radius: Float
     ) {
-        spawnImpactSparks(ex, ey, ez, 1.0f, 0.55f, 0.12f, 24)
+        triggerExplosionFlash(ex, ey + 1.0f, ez)
+        spawnExplosionFireball(ex, ey + 0.4f, ez, count = 14, scale = 1.45f)
+        spawnImpactSparks(ex, ey, ez, 1.0f, 0.58f, 0.12f, 24)
         repeat(8) {
             spawnSmokeParticle(
                 ex + (Random.nextFloat() - 0.5f) * 2.4f,
@@ -1276,6 +1361,7 @@ class WorldSimulation {
             )
         }
         botAi.emitSound(attackerId, attackerTeam, SoundType.EXPLOSION, ex, ey, ez)
+        onExplosion?.invoke(distToPlayer(ex, ez), true)
         if (attackerId == -1) {
             matchManager.playerScore += 150
         }
@@ -1306,6 +1392,7 @@ class WorldSimulation {
             if (!fx.active) {
                 fx.active = true
                 fx.isSmoke = true
+                fx.fxKind = 2
                 fx.x = x; fx.y = y; fx.z = z
                 fx.vx = (Random.nextFloat() - 0.5f) * 1.4f
                 fx.vy = 0.6f + Random.nextFloat() * 1.2f
@@ -1325,6 +1412,7 @@ class WorldSimulation {
             if (!fx.active) {
                 fx.active = true
                 fx.isSmoke = false
+                fx.fxKind = 0
                 fx.x = x; fx.y = y; fx.z = z
                 fx.vx = (Random.nextFloat() - 0.5f) * 10f
                 fx.vy = Random.nextFloat() * 6f + 1.5f
@@ -1346,6 +1434,7 @@ class WorldSimulation {
             if (!fx.active) {
                 fx.active = true
                 fx.isSmoke = false
+                fx.fxKind = 3
                 fx.x = playerX + (Random.nextFloat() - 0.5f) * 36f
                 fx.z = playerZ + (Random.nextFloat() - 0.5f) * 36f
                 if (isSand) {
@@ -1366,17 +1455,14 @@ class WorldSimulation {
         }
     }
 
+    private fun distToPlayer(x: Float, z: Float): Float {
+        val dx = x - playerX
+        val dz = z - playerZ
+        return sqrt(dx * dx + dz * dz)
+    }
+
     private fun getSupportSurfaceHeight(x: Float, currentY: Float, z: Float): Float {
-        var support = TerrainSampler.getGroundHeight(x, z)
-        for (c in colliders) {
-            if (x >= c.minX - 0.35f && x <= c.maxX + 0.35f &&
-                z >= c.minZ - 0.35f && z <= c.maxZ + 0.35f &&
-                c.maxY <= currentY + 0.55f && c.maxY > support
-            ) {
-                support = c.maxY
-            }
-        }
-        return support
+        return TerrainSampler.getSupportSurfaceHeight(x, currentY, z, colliders)
     }
 
     private fun resolveCylinderCollision(
@@ -1542,7 +1628,9 @@ class WorldSimulation {
             radarBlips = blips,
             objectiveZones = zoneSnaps,
             timeLabel = atmosphere.timeLabel,
-            fps = fps
+            fps = fps,
+            grenadesRemaining = playerGrenades,
+            grenadeCooldownProgress = if (playerGrenadeCooldown > 0f) (1f - playerGrenadeCooldown / 4.5f).coerceIn(0f, 1f) else 1f
         )
     }
 

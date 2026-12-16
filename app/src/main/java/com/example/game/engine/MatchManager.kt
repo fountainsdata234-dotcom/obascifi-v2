@@ -224,7 +224,7 @@ class MatchManager {
             )
             b.x = sx
             b.z = sz
-            b.y = TerrainSampler.getGroundHeight(sx, sz)
+            b.y = TerrainSampler.getSupportSurfaceHeight(sx, 10f, sz, colliders)
             b.patrolAnchorX = sx
             b.patrolAnchorZ = sz
             b.patrolTargetX = sx
@@ -455,7 +455,8 @@ class MatchManager {
         bot.alive = true
         bot.x = sx
         bot.z = sz
-        bot.y = TerrainSampler.getGroundHeight(sx, sz)
+        bot.y = TerrainSampler.getSupportSurfaceHeight(sx, 10f, sz, colliders)
+        bot.isMoving = false
         bot.health = bot.maxHealth
         bot.ammo = bot.weapon.magSize
         bot.reloadTimer = 0f

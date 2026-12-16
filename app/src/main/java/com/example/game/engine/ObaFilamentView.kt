@@ -19,12 +19,22 @@ import com.google.android.filament.Renderer
 import com.google.android.filament.Scene
 import com.google.android.filament.Skybox
 import com.google.android.filament.SwapChain
+import com.google.android.filament.Texture
 import com.google.android.filament.View
 import com.google.android.filament.Viewport
 import com.google.android.filament.android.DisplayHelper
 import com.google.android.filament.android.UiHelper
 import com.google.android.filament.gltfio.Gltfio
+import com.google.android.filament.utils.IBLPrefilterContext
 import com.google.android.filament.utils.Utils
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.max
+import kotlin.math.pow
+import kotlin.math.sin
 
 class ObaFilamentView(
     context: Context,
@@ -64,8 +74,15 @@ class ObaFilamentView(
     private var accentLightAEntity: Int
     private var accentLightBEntity: Int
     private var muzzleFlashLightEntity: Int
+    private var explosionLightEntity: Int
     private var skybox: Skybox
-    private var indirectLight: IndirectLight
+
+    private var outdoorReflTex: Texture
+    private var labReflTex: Texture
+    private var outdoorIndirectLight: IndirectLight
+    private var labIndirectLight: IndirectLight
+    private var activeLobbyLighting: Boolean? = null
+
     private var swapChain: SwapChain? = null
     private var worldScene: FilamentWorldScene
 
@@ -106,36 +123,81 @@ class ObaFilamentView(
         filamentView.camera = camera
         filamentView.scene = scene
 
-        // ACES Filmic Tone Mapping for rich, crisp sci-fi readability in day, dusk, and night
+        // ACES Filmic Tone Mapping + HDR Bloom for glowing weapon bolts, fireballs & holographic trim
         val colorGrading = ColorGrading.Builder()
             .toneMapping(ColorGrading.ToneMapping.ACES)
             .build(engine)
         filamentView.colorGrading = colorGrading
+        filamentView.bloomOptions = filamentView.bloomOptions.apply {
+            enabled = true
+            strength = 0.22f
+            threshold = true
+            highlight = 110f
+        }
 
-        skybox = Skybox.Builder().color(0.24f, 0.36f, 0.54f, 1.0f).build(engine)
+        skybox = Skybox.Builder().color(0.32f, 0.46f, 0.68f, 1.0f).build(engine)
         scene.skybox = skybox
 
-        val shBands = floatArrayOf(
-            0.55f, 0.62f, 0.72f,
-            0.18f, 0.24f, 0.34f,
-            0.08f, 0.09f, 0.11f,
+        // Build real HDR specular reflection cubemaps so metallic armor, guns, vehicles & floors reflect crisply
+        val prefilterCtx = IBLPrefilterContext(engine)
+        val eqToCube = IBLPrefilterContext.EquirectangularToCubemap(prefilterCtx)
+        val specFilter = IBLPrefilterContext.SpecularFilter(prefilterCtx)
+
+        val outEq = createProceduralEquirectTexture(isLab = false)
+        val outCube = eqToCube.run(outEq)
+        outdoorReflTex = specFilter.run(outCube)
+        engine.destroyTexture(outEq)
+        engine.destroyTexture(outCube)
+
+        val labEq = createProceduralEquirectTexture(isLab = true)
+        val labCube = eqToCube.run(labEq)
+        labReflTex = specFilter.run(labCube)
+        engine.destroyTexture(labEq)
+        engine.destroyTexture(labCube)
+
+        specFilter.destroy()
+        eqToCube.destroy()
+        prefilterCtx.destroy()
+
+        val outdoorShBands = floatArrayOf(
+            0.78f, 0.84f, 0.94f,
+            0.22f, 0.28f, 0.38f,
+            0.10f, 0.11f, 0.13f,
             -0.05f, -0.05f, -0.06f,
+            0.03f, 0.03f, 0.03f,
             0.02f, 0.02f, 0.02f,
-            0.02f, 0.02f, 0.02f,
-            0.04f, 0.04f, 0.05f,
+            0.05f, 0.05f, 0.06f,
             -0.01f, -0.01f, -0.01f,
-            0.02f, 0.02f, 0.02f
+            0.03f, 0.03f, 0.03f
         )
-        indirectLight = IndirectLight.Builder()
-            .irradiance(3, shBands)
-            .intensity(48000f)
+        outdoorIndirectLight = IndirectLight.Builder()
+            .irradiance(3, outdoorShBands)
+            .reflections(outdoorReflTex)
+            .intensity(72000f)
             .build(engine)
-        scene.indirectLight = indirectLight
+
+        val labShBands = floatArrayOf(
+            0.88f, 0.94f, 1.02f,
+            0.26f, 0.34f, 0.44f,
+            0.12f, 0.14f, 0.18f,
+            -0.04f, -0.04f, -0.05f,
+            0.04f, 0.04f, 0.05f,
+            0.03f, 0.03f, 0.04f,
+            0.05f, 0.06f, 0.07f,
+            -0.02f, -0.02f, -0.02f,
+            0.03f, 0.03f, 0.04f
+        )
+        labIndirectLight = IndirectLight.Builder()
+            .irradiance(3, labShBands)
+            .reflections(labReflTex)
+            .intensity(96000f)
+            .build(engine)
+        scene.indirectLight = labIndirectLight
 
         sunEntity = EntityManager.get().create()
         LightManager.Builder(LightManager.Type.SUN)
-            .color(1.0f, 0.95f, 0.88f)
-            .intensity(120000f)
+            .color(1.0f, 0.96f, 0.90f)
+            .intensity(125000f)
             .direction(-0.45f, -0.78f, -0.42f)
             .castShadows(true)
             .sunAngularRadius(2.0f)
@@ -144,43 +206,53 @@ class ObaFilamentView(
 
         playerFillLightEntity = EntityManager.get().create()
         LightManager.Builder(LightManager.Type.POINT)
-            .color(0.86f, 0.95f, 1.0f)
-            .intensity(82000f)
-            .falloff(45f)
-            .position(0f, 5f, 0f)
+            .color(0.92f, 0.97f, 1.0f)
+            .intensity(14_000_000f)
+            .falloff(54f)
+            .position(0f, 6f, 0f)
             .castShadows(false)
             .build(engine, playerFillLightEntity)
         scene.addEntity(playerFillLightEntity)
 
         accentLightAEntity = EntityManager.get().create()
         LightManager.Builder(LightManager.Type.POINT)
-            .color(0.45f, 0.92f, 1.0f)
-            .intensity(95000f)
-            .falloff(32f)
-            .position(WorldSimulation.LAB_CENTER_X - 8f, 6f, -3f)
+            .color(0.62f, 0.94f, 1.0f)
+            .intensity(12_000_000f)
+            .falloff(48f)
+            .position(WorldSimulation.LAB_CENTER_X - 9f, 7f, -2f)
             .castShadows(false)
             .build(engine, accentLightAEntity)
         scene.addEntity(accentLightAEntity)
 
         accentLightBEntity = EntityManager.get().create()
         LightManager.Builder(LightManager.Type.POINT)
-            .color(1.0f, 0.84f, 0.56f)
-            .intensity(95000f)
-            .falloff(32f)
-            .position(WorldSimulation.LAB_CENTER_X + 8f, 6f, -5f)
+            .color(1.0f, 0.88f, 0.68f)
+            .intensity(12_000_000f)
+            .falloff(48f)
+            .position(WorldSimulation.LAB_CENTER_X + 9f, 7f, -6f)
             .castShadows(false)
             .build(engine, accentLightBEntity)
         scene.addEntity(accentLightBEntity)
 
         muzzleFlashLightEntity = EntityManager.get().create()
         LightManager.Builder(LightManager.Type.POINT)
-            .color(1.0f, 0.72f, 0.30f)
+            .color(1.0f, 0.78f, 0.38f)
             .intensity(0f)
-            .falloff(12f)
+            .falloff(16f)
             .position(0f, -500f, 0f)
             .castShadows(false)
             .build(engine, muzzleFlashLightEntity)
         scene.addEntity(muzzleFlashLightEntity)
+
+        explosionLightEntity = EntityManager.get().create()
+        LightManager.Builder(LightManager.Type.POINT)
+            .color(1.0f, 0.56f, 0.16f)
+            .intensity(0f)
+            .falloff(34f)
+            .position(0f, -500f, 0f)
+            .castShadows(false)
+            .build(engine, explosionLightEntity)
+        scene.addEntity(explosionLightEntity)
 
         worldScene = FilamentWorldScene(context, engine, scene, simulation)
 
@@ -189,6 +261,90 @@ class ObaFilamentView(
 
         isFocusable = true
         isFocusableInTouchMode = true
+    }
+
+    private fun createProceduralEquirectTexture(isLab: Boolean): Texture {
+        val w = 64
+        val h = 32
+        val tex = Texture.Builder()
+            .width(w)
+            .height(h)
+            .levels(1)
+            .sampler(Texture.Sampler.SAMPLER_2D)
+            .format(Texture.InternalFormat.RGBA16F)
+            .build(engine)
+
+        val buf = ByteBuffer.allocateDirect(w * h * 4 * 2).order(ByteOrder.nativeOrder())
+        val sb = buf.asShortBuffer()
+        for (y in 0 until h) {
+            val v = (y + 0.5f) / h.toFloat()
+            val theta = v * PI.toFloat() // 0 = zenith, PI = nadir
+            val dirY = cos(theta)
+            val horiz = sin(theta)
+            for (x in 0 until w) {
+                val u = (x + 0.5f) / w.toFloat()
+                val phi = u * 2f * PI.toFloat()
+                val dirX = horiz * cos(phi)
+                val dirZ = horiz * sin(phi)
+
+                val r: Float
+                val g: Float
+                val b: Float
+                if (isLab) {
+                    // Hangar ceiling studio light panels + titanium walls + reflective deck bounce
+                    val up = max(0f, dirY)
+                    val down = max(0f, -dirY)
+                    val lightStrip = if (up > 0.35f && abs(sin(dirX * 7f)) > 0.72f) 1.0f else 0f
+                    r = 0.48f + up * 0.45f + lightStrip * 3.8f + down * 0.18f
+                    g = 0.58f + up * 0.55f + lightStrip * 4.4f + down * 0.22f
+                    b = 0.72f + up * 0.75f + lightStrip * 5.0f + down * 0.28f
+                } else {
+                    val up = max(0f, dirY)
+                    val down = max(0f, -dirY)
+                    // Bright sky gradient + sunlit horizon + specular sun disc
+                    val sunDot = max(0f, dirX * 0.45f + dirY * 0.78f + dirZ * 0.42f)
+                    val sunDisc = sunDot.pow(36f) * 14f + sunDot.pow(6f) * 1.4f
+                    val skyR = 0.32f + (1f - up) * 0.36f + sunDisc * 1.0f
+                    val skyG = 0.50f + (1f - up) * 0.28f + sunDisc * 0.94f
+                    val skyB = 0.78f + (1f - up) * 0.12f + sunDisc * 0.82f
+                    val groundR = 0.34f; val groundG = 0.31f; val groundB = 0.28f
+                    val skyMask = (dirY * 4f + 0.5f).coerceIn(0f, 1f)
+                    r = groundR * (1f - skyMask) + skyR * skyMask + down * 0.05f
+                    g = groundG * (1f - skyMask) + skyG * skyMask + down * 0.05f
+                    b = groundB * (1f - skyMask) + skyB * skyMask + down * 0.05f
+                }
+                sb.put(floatToHalfBits(r))
+                sb.put(floatToHalfBits(g))
+                sb.put(floatToHalfBits(b))
+                sb.put(floatToHalfBits(1f))
+            }
+        }
+        buf.rewind()
+        val pbd = Texture.PixelBufferDescriptor(buf, Texture.Format.RGBA, Texture.Type.HALF)
+        tex.setImage(engine, 0, pbd)
+        return tex
+    }
+
+    private fun floatToHalfBits(value: Float): Short {
+        val fbits = java.lang.Float.floatToIntBits(value)
+        val sign = (fbits ushr 16) and 0x8000
+        var valBits = (fbits and 0x7fffffff) + 0x1000
+        if (valBits >= 0x47800000) {
+            return if ((fbits and 0x7fffffff) >= 0x47800000) {
+                if (valBits < 0x7f800000) (sign or 0x7c00).toShort()
+                else (sign or 0x7c00 or ((fbits and 0x007fffff) ushr 13)).toShort()
+            } else {
+                (sign or 0x7bff).toShort()
+            }
+        }
+        if (valBits >= 0x38800000) {
+            return (sign or ((valBits - 0x38000000) ushr 13)).toShort()
+        }
+        if (valBits < 0x33000000) {
+            return sign.toShort()
+        }
+        valBits = (fbits and 0x7fffffff) ushr 23
+        return (sign or (((fbits and 0x007fffff) or 0x00800000) + (0x800000 ushr (valBits - 102)) ushr (126 - valBits))).toShort()
     }
 
     private fun setupSurfaceCallbacks() {
@@ -280,12 +436,23 @@ class ObaFilamentView(
         onPauseView()
         uiHelper.detach()
         worldScene.destroy()
-        for (ent in intArrayOf(muzzleFlashLightEntity, accentLightBEntity, accentLightAEntity, playerFillLightEntity, sunEntity, cameraEntity)) {
+        for (ent in intArrayOf(
+            explosionLightEntity,
+            muzzleFlashLightEntity,
+            accentLightBEntity,
+            accentLightAEntity,
+            playerFillLightEntity,
+            sunEntity,
+            cameraEntity
+        )) {
             engine.destroyEntity(ent)
             EntityManager.get().destroy(ent)
         }
         engine.destroySkybox(skybox)
-        engine.destroyIndirectLight(indirectLight)
+        engine.destroyIndirectLight(outdoorIndirectLight)
+        engine.destroyIndirectLight(labIndirectLight)
+        engine.destroyTexture(outdoorReflTex)
+        engine.destroyTexture(labReflTex)
         engine.destroyView(filamentView)
         engine.destroyScene(scene)
         engine.destroyRenderer(renderer)
@@ -326,8 +493,16 @@ class ObaFilamentView(
 
     private fun syncAtmosphereAndCamera(dt: Float) {
         val atm = simulation.atmosphere
-        val targetFov = if (simulation.isLobbyPreview) 56.0 else if (simulation.input.aiming) 44.0 else 62.0
-        if (kotlin.math.abs(targetFov - currentFov) > 0.25) {
+        val isLobby = simulation.isLobbyPreview
+
+        if (activeLobbyLighting != isLobby) {
+            activeLobbyLighting = isLobby
+            scene.indirectLight = if (isLobby) labIndirectLight else outdoorIndirectLight
+            lastIblIntensity = -1f
+        }
+
+        val targetFov = if (isLobby) 56.0 else if (simulation.input.aiming) 44.0 else 62.0
+        if (abs(targetFov - currentFov) > 0.25) {
             currentFov += (targetFov - currentFov) * (dt * 12.0).coerceAtMost(1.0)
             val vp = filamentView.viewport
             if (vp.width > 0 && vp.height > 0) {
@@ -344,33 +519,38 @@ class ObaFilamentView(
         val lm = engine.lightManager
         val li = lm.getInstance(sunEntity)
         if (li != 0) {
-            lm.setDirection(li, -atm.sunX, -atm.sunY, -atm.sunZ)
-            lm.setColor(li, atm.sunR.coerceIn(0.30f, 1f), atm.sunG.coerceIn(0.30f, 1f), atm.sunB.coerceIn(0.35f, 1f))
-            lm.setIntensity(li, 78000f + (1f - atm.nightFactor) * 62000f)
+            if (isLobby) {
+                lm.setDirection(li, 0.15f, -0.94f, -0.28f)
+                lm.setColor(li, 0.92f, 0.96f, 1.0f)
+                lm.setIntensity(li, 48000f)
+            } else {
+                lm.setDirection(li, -atm.sunX, -atm.sunY, -atm.sunZ)
+                lm.setColor(li, atm.sunR.coerceIn(0.42f, 1f), atm.sunG.coerceIn(0.42f, 1f), atm.sunB.coerceIn(0.48f, 1f))
+                lm.setIntensity(li, 82000f + (1f - atm.nightFactor) * 68000f)
+            }
         }
 
         val pLight = lm.getInstance(playerFillLightEntity)
         if (pLight != 0) {
-            if (simulation.isLobbyPreview) {
-                lm.setPosition(pLight, WorldSimulation.LAB_CENTER_X, 6.5f, WorldSimulation.LAB_CENTER_Z + 2.5f)
-                lm.setIntensity(pLight, 115000f)
+            if (isLobby) {
+                lm.setPosition(pLight, WorldSimulation.LAB_CENTER_X + 1.2f, 6.8f, WorldSimulation.LAB_CENTER_Z + 4.2f)
+                lm.setIntensity(pLight, 16_000_000f)
             } else {
-                lm.setPosition(pLight, simulation.playerX, simulation.playerY + 4.4f, simulation.playerZ)
-                lm.setIntensity(pLight, 40000f + atm.nightFactor * 68000f)
+                lm.setPosition(pLight, simulation.playerX, simulation.playerY + 5.2f, simulation.playerZ)
+                lm.setIntensity(pLight, 2_200_000f + atm.nightFactor * 4_200_000f)
             }
         }
 
-        // Dynamic Hangar Bay Lighting in Lobby OR Nearest Street Lamps during Combat!
         val aLight = lm.getInstance(accentLightAEntity)
         val bLight = lm.getInstance(accentLightBEntity)
-        if (simulation.isLobbyPreview) {
+        if (isLobby) {
             if (aLight != 0) {
-                lm.setPosition(aLight, WorldSimulation.LAB_CENTER_X - 9.5f, 5.5f, WorldSimulation.LAB_CENTER_Z - 2.5f)
-                lm.setIntensity(aLight, 105000f)
+                lm.setPosition(aLight, WorldSimulation.LAB_CENTER_X - 9.5f, 6.2f, WorldSimulation.LAB_CENTER_Z - 2.0f)
+                lm.setIntensity(aLight, 13_500_000f)
             }
             if (bLight != 0) {
-                lm.setPosition(bLight, WorldSimulation.LAB_CENTER_X + 9.5f, 5.5f, WorldSimulation.LAB_CENTER_Z - 6.5f)
-                lm.setIntensity(bLight, 105000f)
+                lm.setPosition(bLight, WorldSimulation.LAB_CENTER_X + 9.0f, 6.4f, WorldSimulation.LAB_CENTER_Z - 6.5f)
+                lm.setIntensity(bLight, 13_500_000f)
             }
         } else {
             val lamps = worldScene.streetLampLightPositions
@@ -390,7 +570,7 @@ class ObaFilamentView(
                     d2 = dSq; best2 = lp
                 }
             }
-            val lampInt = 32000f + atm.nightFactor * 55000f
+            val lampInt = 1_800_000f + atm.nightFactor * 4_500_000f
             if (aLight != 0 && best1 != null) {
                 lm.setPosition(aLight, best1[0], best1[1], best1[2])
                 lm.setIntensity(aLight, lampInt)
@@ -403,35 +583,47 @@ class ObaFilamentView(
 
         val mLight = lm.getInstance(muzzleFlashLightEntity)
         if (mLight != 0) {
-            if (!simulation.isLobbyPreview && simulation.recoilAmount > 0.15f) {
+            if (!isLobby && simulation.recoilAmount > 0.12f) {
                 lm.setPosition(mLight, simulation.muzzleWorldX, simulation.muzzleWorldY, simulation.muzzleWorldZ)
-                lm.setIntensity(mLight, simulation.recoilAmount * 65000f)
+                lm.setIntensity(mLight, simulation.recoilAmount * 5_500_000f)
             } else {
                 lm.setIntensity(mLight, 0f)
             }
         }
 
-        val skyR = if (simulation.isLobbyPreview) 0.08f else atm.horizonR
-        val skyG = if (simulation.isLobbyPreview) 0.11f else atm.horizonG
-        val skyB = if (simulation.isLobbyPreview) 0.16f else atm.horizonB
-        if (kotlin.math.abs(skyR - lastSkyR) > 0.004f || kotlin.math.abs(skyG - lastSkyG) > 0.004f || kotlin.math.abs(skyB - lastSkyB) > 0.004f) {
+        val eLight = lm.getInstance(explosionLightEntity)
+        if (eLight != 0) {
+            val expA = simulation.explosionFlashAlpha
+            if (!isLobby && expA > 0.02f) {
+                lm.setPosition(eLight, simulation.explosionFlashX, simulation.explosionFlashY + 1.2f, simulation.explosionFlashZ)
+                lm.setIntensity(eLight, expA * 24_000_000f)
+            } else {
+                lm.setIntensity(eLight, 0f)
+            }
+        }
+
+        val skyR = if (isLobby) 0.16f else atm.horizonR
+        val skyG = if (isLobby) 0.22f else atm.horizonG
+        val skyB = if (isLobby) 0.31f else atm.horizonB
+        if (abs(skyR - lastSkyR) > 0.004f || abs(skyG - lastSkyG) > 0.004f || abs(skyB - lastSkyB) > 0.004f) {
             lastSkyR = skyR; lastSkyG = skyG; lastSkyB = skyB
             skybox.setColor(skyR, skyG, skyB, 1.0f)
         }
 
-        val targetIbl = if (simulation.isLobbyPreview) 62000f else (38000f + (1f - atm.nightFactor) * 28000f)
-        if (kotlin.math.abs(targetIbl - lastIblIntensity) > 120f) {
+        val activeIbl = if (isLobby) labIndirectLight else outdoorIndirectLight
+        val targetIbl = if (isLobby) 96000f else (46000f + (1f - atm.nightFactor) * 34000f)
+        if (abs(targetIbl - lastIblIntensity) > 120f) {
             lastIblIntensity = targetIbl
-            indirectLight.intensity = targetIbl
+            activeIbl.intensity = targetIbl
         }
 
-        val fogEnabled = !simulation.isLobbyPreview
-        val fogDensity = atm.fogDensity * 4.5f
+        val fogEnabled = !isLobby
+        val fogDensity = atm.fogDensity * 3.8f
         if (lastFogEnabled != fogEnabled ||
-            kotlin.math.abs(atm.fogR - lastFogR) > 0.004f ||
-            kotlin.math.abs(atm.fogG - lastFogG) > 0.004f ||
-            kotlin.math.abs(atm.fogB - lastFogB) > 0.004f ||
-            kotlin.math.abs(fogDensity - lastFogDensity) > 0.0002f
+            abs(atm.fogR - lastFogR) > 0.004f ||
+            abs(atm.fogG - lastFogG) > 0.004f ||
+            abs(atm.fogB - lastFogB) > 0.004f ||
+            abs(fogDensity - lastFogDensity) > 0.0002f
         ) {
             lastFogEnabled = fogEnabled
             lastFogR = atm.fogR; lastFogG = atm.fogG; lastFogB = atm.fogB
@@ -439,7 +631,7 @@ class ObaFilamentView(
             filamentView.fogOptions = filamentView.fogOptions.apply {
                 enabled = fogEnabled
                 color = floatArrayOf(atm.fogR, atm.fogG, atm.fogB)
-                distance = 115f
+                distance = 125f
                 density = fogDensity
                 height = 0f
                 heightFalloff = 0.004f

@@ -317,7 +317,9 @@ data class HudState(
     val radarBlips: List<RadarBlip> = emptyList(),
     val objectiveZones: List<ObjectiveZoneSnapshot> = emptyList(),
     val timeLabel: String = "DUSK",
-    val fps: Int = 60
+    val fps: Int = 60,
+    val grenadesRemaining: Int = 2,
+    val grenadeCooldownProgress: Float = 1f
 )
 
 enum class LobbyZoneFocus(val displayName: String) {
@@ -378,6 +380,8 @@ data class GameSettings(
     val lookSensitivity: Float = 1.0f,
     val invertY: Boolean = false,
     val hapticsEnabled: Boolean = true,
+    val soundEnabled: Boolean = true,
+    val sfxVolume: Float = 0.85f,
     val bestScore: Int = 0,
     val hudLayout: Map<HudElementId, HudControlPlacement> = defaultHudLayout()
 )
