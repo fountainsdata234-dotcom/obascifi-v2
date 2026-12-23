@@ -7,10 +7,10 @@ enum class WorldSector(
     val spawnZ: Float,
     val spawnYawDeg: Float
 ) {
-    METROPOLIS("Neo-Metropolis", "Skybridges & Commercial Towers", -20f, -20f, 35f),
-    PYRAMID("Heliopolis Vault", "Enterable Mega-Pyramid", 105f, -90f, 225f),
-    DESERT("Arid Sector", "Dunes, Outpost & Crash Site", 110f, 125f, 180f),
-    INDUSTRIAL("Reactor Complex", "Hangars, Power Cores & Radar", -95f, 100f, 45f)
+    METROPOLIS("Neo-Metropolis", "Skybridges, Towers & Traffic", -96f, 0f, 90f),
+    MEGA_LAB("Apex Mega Lab", "Wide Multi-Bay Research Facility", 132f, -132f, 135f),
+    ABANDONED_INDUSTRY("Rustbelt Foundry", "Overgrown Abandoned Industry", -132f, 132f, 315f),
+    WOODEN_VILLAGE("Timbervale Hollow", "Woodland Valley & Timber Village", 132f, 132f, 45f)
 }
 
 enum class GameMode(
@@ -21,6 +21,7 @@ enum class GameMode(
     val defaultDurationSec: Int
 ) {
     TEAM_DEATHMATCH("Team Deathmatch", "Red vs Blue squad combat", true, 25, 240),
+    BATTLE_ROYALE("Battle Royale", "Last operative standing · shrinking zone", false, 1, 360),
     FREE_FOR_ALL("Free-For-All", "Every unit for themselves", false, 18, 240),
     DOMINATION("Domination", "Capture & hold 3 strategic zones", true, 150, 300),
     KING_OF_THE_HILL("King of the Hill", "Occupy & defend the control zone", true, 120, 240),
@@ -47,67 +48,67 @@ enum class BotDifficulty(
 ) {
     EASY(
         displayName = "Easy",
-        reactionDelaySec = 0.72f,
+        reactionDelaySec = 0.85f,
         visionRange = 42f,
-        fovDeg = 85f,
-        hearingRange = 28f,
+        fovDeg = 82f,
+        hearingRange = 36f,
         accuracy = 0.42f,
-        decisionIntervalSec = 0.65f,
-        coverUsageChance = 0.28f,
-        flankFrequency = 0.12f,
+        decisionIntervalSec = 0.68f,
+        coverUsageChance = 0.22f,
+        flankFrequency = 0.10f,
         searchDurationSec = 6.0f,
         squadCommsRange = 22f,
         aggression = 0.35f,
-        healthMultiplier = 0.85f,
-        moveSpeed = 5.2f
+        healthMultiplier = 1.0f,
+        moveSpeed = 5.8f
     ),
     NORMAL(
         displayName = "Normal",
-        reactionDelaySec = 0.45f,
-        visionRange = 58f,
-        fovDeg = 105f,
-        hearingRange = 42f,
-        accuracy = 0.62f,
-        decisionIntervalSec = 0.42f,
-        coverUsageChance = 0.55f,
-        flankFrequency = 0.28f,
-        searchDurationSec = 9.0f,
-        squadCommsRange = 40f,
-        aggression = 0.55f,
+        reactionDelaySec = 0.46f,
+        visionRange = 60f,
+        fovDeg = 108f,
+        hearingRange = 54f,
+        accuracy = 0.60f,
+        decisionIntervalSec = 0.40f,
+        coverUsageChance = 0.56f,
+        flankFrequency = 0.32f,
+        searchDurationSec = 10.0f,
+        squadCommsRange = 45f,
+        aggression = 0.58f,
         healthMultiplier = 1.0f,
-        moveSpeed = 6.2f
+        moveSpeed = 6.8f
     ),
     HARD(
         displayName = "Hard",
-        reactionDelaySec = 0.28f,
-        visionRange = 74f,
-        fovDeg = 122f,
-        hearingRange = 56f,
-        accuracy = 0.78f,
-        decisionIntervalSec = 0.28f,
-        coverUsageChance = 0.78f,
-        flankFrequency = 0.48f,
-        searchDurationSec = 13.0f,
-        squadCommsRange = 62f,
-        aggression = 0.74f,
-        healthMultiplier = 1.15f,
-        moveSpeed = 7.0f
+        reactionDelaySec = 0.24f,
+        visionRange = 76f,
+        fovDeg = 128f,
+        hearingRange = 72f,
+        accuracy = 0.74f,
+        decisionIntervalSec = 0.24f,
+        coverUsageChance = 0.82f,
+        flankFrequency = 0.56f,
+        searchDurationSec = 14.0f,
+        squadCommsRange = 70f,
+        aggression = 0.78f,
+        healthMultiplier = 1.0f,
+        moveSpeed = 7.6f
     ),
     EXTREME(
         displayName = "Extreme",
-        reactionDelaySec = 0.16f,
-        visionRange = 88f,
-        fovDeg = 138f,
-        hearingRange = 70f,
-        accuracy = 0.88f,
-        decisionIntervalSec = 0.18f,
-        coverUsageChance = 0.92f,
-        flankFrequency = 0.68f,
-        searchDurationSec = 17.0f,
-        squadCommsRange = 85f,
-        aggression = 0.88f,
-        healthMultiplier = 1.25f,
-        moveSpeed = 7.8f
+        reactionDelaySec = 0.12f,
+        visionRange = 92f,
+        fovDeg = 144f,
+        hearingRange = 90f,
+        accuracy = 0.84f,
+        decisionIntervalSec = 0.15f,
+        coverUsageChance = 0.96f,
+        flankFrequency = 0.80f,
+        searchDurationSec = 18.0f,
+        squadCommsRange = 95f,
+        aggression = 0.92f,
+        healthMultiplier = 1.0f,
+        moveSpeed = 8.4f
     )
 }
 
@@ -171,7 +172,7 @@ enum class WeatherMode(val displayName: String) {
 enum class TimePreset(val displayName: String, val normalizedTime: Float?) {
     AUTO("Dynamic Cycle", null),
     DAY("Solar Noon", 0.30f),
-    DUSK("Golden Dusk", 0.68f),
+    DUSK("Golden Dusk", 0.485f),
     NIGHT("Night Neon", 0.90f)
 }
 
@@ -238,7 +239,61 @@ enum class WeaponType(
         colorR = 0.45f,
         colorG = 1.0f,
         colorB = 0.65f
+    ),
+    PHOTON_LASER(
+        displayName = "PX-7 Photon Laser",
+        shortCode = "LASER",
+        damage = 19f,
+        fireIntervalSec = 0.09f,
+        magSize = 42,
+        reloadSec = 1.25f,
+        projectileSpeed = 235f,
+        pellets = 1,
+        spreadRad = 0.003f,
+        idealMinRange = 18f,
+        idealMaxRange = 85f,
+        colorR = 1.0f,
+        colorG = 0.24f,
+        colorB = 0.82f
+    ),
+    CRYO_SMG(
+        displayName = "V-6 Cryo Shredder",
+        shortCode = "CRYO",
+        damage = 15f,
+        fireIntervalSec = 0.075f,
+        magSize = 48,
+        reloadSec = 1.15f,
+        projectileSpeed = 135f,
+        pellets = 1,
+        spreadRad = 0.032f,
+        idealMinRange = 4f,
+        idealMaxRange = 34f,
+        colorR = 0.34f,
+        colorG = 0.90f,
+        colorB = 1.0f
+    ),
+    NOVA_REPEATER(
+        displayName = "S-9 Nova Beam",
+        shortCode = "NOVA",
+        damage = 46f,
+        fireIntervalSec = 0.38f,
+        magSize = 14,
+        reloadSec = 1.75f,
+        projectileSpeed = 175f,
+        pellets = 1,
+        spreadRad = 0.006f,
+        idealMinRange = 16f,
+        idealMaxRange = 72f,
+        colorR = 1.0f,
+        colorG = 0.82f,
+        colorB = 0.22f
     )
+}
+
+enum class PickupType(val displayName: String) {
+    HEALTH("HEALTH PACK"),
+    GRENADE("PLASMA GRENADE"),
+    AMMO("AMMO CELL")
 }
 
 enum class OperativeSkin(val displayName: String, val assetFile: String) {
@@ -267,6 +322,16 @@ data class RadarBlip(
     val relX: Float,
     val relZ: Float,
     val team: TeamSide
+)
+
+data class TargetMarkerBlip(
+    val screenX: Float,
+    val screenY: Float,
+    val hpFraction: Float,
+    val isEnemy: Boolean,
+    val label: String,
+    val distanceMeters: Int,
+    val locked: Boolean = false
 )
 
 data class MatchResultSummary(
@@ -314,13 +379,32 @@ data class HudState(
     val playerRespawnTimerSec: Float = 0f,
     val hitMarkerAlpha: Float = 0f,
     val damageFlashAlpha: Float = 0f,
+    val hasAimAssistLock: Boolean = false,
     val radarBlips: List<RadarBlip> = emptyList(),
+    val targetMarkers: List<TargetMarkerBlip> = emptyList(),
     val objectiveZones: List<ObjectiveZoneSnapshot> = emptyList(),
     val timeLabel: String = "DUSK",
     val fps: Int = 60,
     val grenadesRemaining: Int = 2,
-    val grenadeCooldownProgress: Float = 1f
+    val grenadeCooldownProgress: Float = 1f,
+    val brActive: Boolean = false,
+    val brAliveCount: Int = 0,
+    val brZonePhase: Int = 1,
+    val brOutsideZone: Boolean = false,
+    val brZoneRelX: Float = 0f,
+    val brZoneRelZ: Float = 0f,
+    val brZoneRelRadius: Float = 1f,
+    val interactionNotice: String = "",
+    val deployTransitionPhase: DeployTransitionPhase = DeployTransitionPhase.IDLE,
+    val deployTransitionProgress: Float = 0f
 )
+
+enum class DeployTransitionPhase {
+    IDLE,
+    DOOR_OPENING,
+    EYE_CLOSING,
+    EYE_OPENING
+}
 
 enum class LobbyZoneFocus(val displayName: String) {
     OPERATIVE("Operative"),
@@ -352,19 +436,19 @@ data class HudControlPlacement(
 )
 
 fun defaultHudLayout(): Map<HudElementId, HudControlPlacement> = mapOf(
-    HudElementId.RADAR to HudControlPlacement(0.065f, 0.145f, 1.0f),
-    HudElementId.SECTOR_BADGE to HudControlPlacement(0.185f, 0.105f, 1.0f),
+    HudElementId.RADAR to HudControlPlacement(0.068f, 0.145f, 1.0f),
+    HudElementId.SECTOR_BADGE to HudControlPlacement(0.205f, 0.105f, 1.0f),
     HudElementId.SCOREBOARD to HudControlPlacement(0.500f, 0.095f, 1.0f),
-    HudElementId.VITALS to HudControlPlacement(0.825f, 0.095f, 1.0f),
+    HudElementId.VITALS to HudControlPlacement(0.815f, 0.095f, 1.0f),
     HudElementId.PAUSE_BUTTON to HudControlPlacement(0.945f, 0.095f, 1.0f),
-    HudElementId.JOYSTICK to HudControlPlacement(0.115f, 0.775f, 1.0f),
-    HudElementId.WEAPON_BAR to HudControlPlacement(0.810f, 0.610f, 1.0f),
-    HudElementId.CROUCH_BUTTON to HudControlPlacement(0.585f, 0.855f, 1.0f),
-    HudElementId.GRENADE_BUTTON to HudControlPlacement(0.655f, 0.855f, 1.0f),
-    HudElementId.RELOAD_BUTTON to HudControlPlacement(0.725f, 0.855f, 1.0f),
-    HudElementId.AIM_BUTTON to HudControlPlacement(0.798f, 0.840f, 1.0f),
-    HudElementId.JUMP_BUTTON to HudControlPlacement(0.872f, 0.735f, 1.0f),
-    HudElementId.FIRE_BUTTON to HudControlPlacement(0.922f, 0.825f, 1.0f)
+    HudElementId.JOYSTICK to HudControlPlacement(0.125f, 0.745f, 1.0f),
+    HudElementId.WEAPON_BAR to HudControlPlacement(0.440f, 0.895f, 1.0f),
+    HudElementId.CROUCH_BUTTON to HudControlPlacement(0.690f, 0.875f, 1.0f),
+    HudElementId.GRENADE_BUTTON to HudControlPlacement(0.720f, 0.695f, 1.0f),
+    HudElementId.RELOAD_BUTTON to HudControlPlacement(0.815f, 0.610f, 1.0f),
+    HudElementId.AIM_BUTTON to HudControlPlacement(0.790f, 0.820f, 1.0f),
+    HudElementId.JUMP_BUTTON to HudControlPlacement(0.915f, 0.500f, 1.0f),
+    HudElementId.FIRE_BUTTON to HudControlPlacement(0.905f, 0.765f, 1.0f)
 )
 
 data class GameSettings(
@@ -373,6 +457,7 @@ data class GameSettings(
     val operativeSkin: OperativeSkin = OperativeSkin.SOLDIER,
     val difficulty: BotDifficulty = BotDifficulty.NORMAL,
     val botCount: Int = 8,
+    val matchDurationMin: Int = 5,
     val trainingMovingTargets: Boolean = true,
     val quality: GraphicsQuality = GraphicsQuality.BALANCED,
     val timePreset: TimePreset = TimePreset.DUSK,

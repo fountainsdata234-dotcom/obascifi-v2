@@ -19,10 +19,10 @@ import kotlin.random.Random
 enum class BotArchetype { SCOUT, VANGUARD, HEAVY }
 
 enum class SoundType(val rangeMultiplier: Float, val scatterRadius: Float) {
-    GUNSHOT(1.0f, 6.5f),
-    EXPLOSION(1.55f, 9.0f),
-    FOOTSTEP(0.34f, 4.0f),
-    VEHICLE(0.62f, 8.0f)
+    GUNSHOT(1.50f, 5.0f),
+    EXPLOSION(1.95f, 8.0f),
+    FOOTSTEP(0.42f, 4.0f),
+    VEHICLE(0.65f, 7.5f)
 }
 
 class SoundEvent {
@@ -124,6 +124,16 @@ class BotEntity {
     var pathIdx = 0
     var repathTimer = 0f
     var isMoving = false
+
+    // Shockwave knockback & anti-stall navigation state
+    var knockVx = 0f
+    var knockVy = 0f
+    var knockVz = 0f
+    var staggerTimer = 0f
+    var idleTimer = 0f
+    var lastProgressX = 0f
+    var lastProgressZ = 0f
+    var stuckTimer = 0f
 }
 
 class GrenadeProjectile {
@@ -205,13 +215,18 @@ class BotAiController {
             val dist = sqrt(dx * dx + dz * dz).coerceAtLeast(8f)
             val rad = Math.toRadians(bot.damageDirYaw.toDouble()).toFloat()
             val approxDist = min(dist, 34f)
-            bot.investigateX = (bot.x + sin(rad) * approxDist).coerceIn(-210f, 210f)
-            bot.investigateZ = (bot.z + cos(rad) * approxDist).coerceIn(-210f, 210f)
+            val bClamp = WorldConstants.PLAYABLE_HALF_SIZE
+            bot.investigateX = (bot.x + sin(rad) * approxDist).coerceIn(-bClamp, bClamp)
+            bot.investigateZ = (bot.z + cos(rad) * approxDist).coerceIn(-bClamp, bClamp)
             bot.lastKnownX = bot.investigateX
             bot.lastKnownY = TerrainSampler.getGroundHeight(bot.investigateX, bot.investigateZ)
             bot.lastKnownZ = bot.investigateZ
             bot.lkpConfidence = 0.45f
-            if (bot.aiState == BotAiState.IDLE || bot.aiState == BotAiState.PATROL || bot.aiState == BotAiState.SUSPICIOUS) {
+            if (bot.aiState == BotAiState.IDLE ||
+                bot.aiState == BotAiState.PATROL ||
+                bot.aiState == BotAiState.SUSPICIOUS ||
+                bot.aiState == BotAiState.INVESTIGATE
+            ) {
                 bot.aiState = BotAiState.ALERT
                 bot.searchTimer = 6f
             }
@@ -237,7 +252,13 @@ class BotAiController {
         allowFire: Boolean,
         onFireShot: (BotEntity, Float, Float, Float, Float, Float, Float) -> Unit,
         onThrowGrenade: (BotEntity, Float, Float, Float) -> Unit,
-        onRequestRespawn: (BotEntity) -> Unit
+        onRequestRespawn: (BotEntity) -> Unit,
+        vehicles: List<RoadVehicle> = emptyList(),
+        sectorBounds: SectorBounds? = null,
+        brZoneActive: Boolean = false,
+        brZoneCenterX: Float = 0f,
+        brZoneCenterZ: Float = 0f,
+        brZoneRadius: Float = 999f
     ) {
         // Age sound events & squad comms
         for (s in soundEvents) {
@@ -314,6 +335,10 @@ class BotAiController {
             bot.grenadeCooldown = (bot.grenadeCooldown - dt).coerceAtLeast(0f)
             bot.inCoverTimer = (bot.inCoverTimer - dt).coerceAtLeast(0f)
             bot.fireTimer = (bot.fireTimer - dt).coerceAtLeast(0f)
+            bot.staggerTimer = (bot.staggerTimer - dt).coerceAtLeast(0f)
+            if (bot.idleTimer > 0f) {
+                bot.idleTimer = (bot.idleTimer - dt).coerceAtLeast(0f)
+            }
             if (bot.reloadTimer > 0f) {
                 bot.reloadTimer -= dt
                 if (bot.reloadTimer <= 0f) {
@@ -332,9 +357,12 @@ class BotAiController {
             bot.decisionTimer -= dt
             if (bot.decisionTimer <= 0f) {
                 bot.decisionTimer = difficulty.decisionIntervalSec * tickScale + Random.nextFloat() * 0.08f
-                evaluatePerception(bot, difficulty, envVisMult, colliders)
+                evaluatePerception(bot, difficulty, envVisMult, colliders, sectorBounds)
                 evaluateSquadComms(bot, difficulty)
-                updateFsmDecisions(bot, bots, difficulty, colliders, navGraph, objectives)
+                updateFsmDecisions(
+                    bot, bots, difficulty, colliders, navGraph, objectives,
+                    sectorBounds, brZoneActive, brZoneCenterX, brZoneCenterZ, brZoneRadius
+                )
             }
 
             executeBotMotionAndCombat(
@@ -343,10 +371,12 @@ class BotAiController {
                 bots = bots,
                 difficulty = difficulty,
                 colliders = colliders,
+                vehicles = vehicles,
                 navGraph = navGraph,
                 allowFire = allowFire,
                 onFireShot = onFireShot,
-                onThrowGrenade = onThrowGrenade
+                onThrowGrenade = onThrowGrenade,
+                sectorBounds = sectorBounds
             )
         }
     }
@@ -355,7 +385,8 @@ class BotAiController {
         bot: BotEntity,
         diff: BotDifficulty,
         envVisMult: Float,
-        colliders: List<BoxCollider>
+        colliders: List<BoxCollider>,
+        sectorBounds: SectorBounds?
     ) {
         val botEyeY = bot.y + 1.55f
         val yawRad = Math.toRadians(bot.yawDeg.toDouble()).toFloat()
@@ -440,10 +471,11 @@ class BotAiController {
         bot.detectionProgress = (bot.detectionProgress - 0.25f).coerceAtLeast(0f)
         bot.lkpConfidence = (bot.lkpConfidence - 0.06f).coerceAtLeast(0f)
 
-        // Check sound events if not actively fighting visible target
+        // Check sound events if not actively fighting visible target — bots aggressively track gunfire & blasts!
         var loudestX = 0f
         var loudestZ = 0f
         var bestSoundScore = 0f
+        var bestSoundType = SoundType.FOOTSTEP
         for (s in soundEvents) {
             if (!s.active || s.sourceId == bot.id) continue
             if (bot.team != TeamSide.NONE && s.team == bot.team) continue
@@ -456,19 +488,33 @@ class BotAiController {
             val loudness = (1f - d / maxHear) * s.type.rangeMultiplier
             if (loudness > bestSoundScore) {
                 bestSoundScore = loudness
+                bestSoundType = s.type
                 // Sound gives APPROXIMATE area, not exact coordinates!
-                val scatter = s.type.scatterRadius * (0.4f + d / maxHear)
-                loudestX = (s.x + (Random.nextFloat() - 0.5f) * scatter * 2f).coerceIn(-210f, 210f)
-                loudestZ = (s.z + (Random.nextFloat() - 0.5f) * scatter * 2f).coerceIn(-210f, 210f)
+                val scatter = s.type.scatterRadius * (0.35f + (d / maxHear) * 0.65f)
+                val rawX = s.x + (Random.nextFloat() - 0.5f) * scatter * 2f
+                val rawZ = s.z + (Random.nextFloat() - 0.5f) * scatter * 2f
+                loudestX = sectorBounds?.clampX(rawX, 3f) ?: rawX.coerceIn(-210f, 210f)
+                loudestZ = sectorBounds?.clampZ(rawZ, 3f) ?: rawZ.coerceIn(-210f, 210f)
             }
         }
 
-        if (bestSoundScore > 0.22f) {
+        if (bestSoundScore > 0.10f) {
+            val movedDistSq = (loudestX - bot.investigateX) * (loudestX - bot.investigateX) +
+                (loudestZ - bot.investigateZ) * (loudestZ - bot.investigateZ)
             bot.investigateX = loudestX
             bot.investigateZ = loudestZ
-            bot.suspicionLevel = (bot.suspicionLevel + bestSoundScore).coerceAtMost(1f)
+            if (bestSoundType == SoundType.GUNSHOT || bestSoundType == SoundType.EXPLOSION) {
+                bot.suspicionLevel = max(bot.suspicionLevel + bestSoundScore * 1.35f, 0.72f).coerceAtMost(1f)
+                bot.lastKnownX = loudestX
+                bot.lastKnownZ = loudestZ
+                bot.lastKnownY = TerrainSampler.getGroundHeight(loudestX, loudestZ)
+                bot.lkpConfidence = max(bot.lkpConfidence, 0.55f)
+                if (movedDistSq > 25f) bot.repathTimer = 0f
+            } else {
+                bot.suspicionLevel = (bot.suspicionLevel + bestSoundScore).coerceAtMost(1f)
+            }
         } else {
-            bot.suspicionLevel = (bot.suspicionLevel - 0.08f).coerceAtLeast(0f)
+            bot.suspicionLevel = (bot.suspicionLevel - 0.06f).coerceAtLeast(0f)
         }
     }
 
@@ -512,9 +558,34 @@ class BotAiController {
         diff: BotDifficulty,
         colliders: List<BoxCollider>,
         navGraph: WorldNavGraph,
-        objectives: List<ObjectiveZone>
+        objectives: List<ObjectiveZone>,
+        sectorBounds: SectorBounds?,
+        brZoneActive: Boolean,
+        brZoneCenterX: Float,
+        brZoneCenterZ: Float,
+        brZoneRadius: Float
     ) {
         val hpRatio = bot.health / bot.maxHealth.coerceAtLeast(1f)
+        fun clampX(v: Float, m: Float = 3f): Float = sectorBounds?.clampX(v, m) ?: v.coerceIn(-WorldConstants.PLAYABLE_HALF_SIZE, WorldConstants.PLAYABLE_HALF_SIZE)
+        fun clampZ(v: Float, m: Float = 3f): Float = sectorBounds?.clampZ(v, m) ?: v.coerceIn(-WorldConstants.PLAYABLE_HALF_SIZE, WorldConstants.PLAYABLE_HALF_SIZE)
+
+        // 0. Battle Royale zone rotation priority: move inward when outside or hugging the storm edge
+        if (brZoneActive) {
+            val dzx = bot.x - brZoneCenterX
+            val dzz = bot.z - brZoneCenterZ
+            val distSq = dzx * dzx + dzz * dzz
+            val safeR = (brZoneRadius - 4f).coerceAtLeast(6f)
+            if (distSq > safeR * safeR) {
+                bot.aiState = BotAiState.ALERT
+                if (bot.repathTimer <= 0f || bot.pathIdx >= bot.pathLen) {
+                    val tx = clampX(brZoneCenterX + (Random.nextFloat() - 0.5f) * safeR * 0.5f)
+                    val tz = clampZ(brZoneCenterZ + (Random.nextFloat() - 0.5f) * safeR * 0.5f)
+                    setPathTo(bot, tx, tz, navGraph)
+                    bot.repathTimer = 1.6f
+                }
+                return
+            }
+        }
 
         // 1. Retreat / Regroup when badly wounded
         if (hpRatio < 0.28f && (bot.hasVisualTarget || bot.underAttackTimer > 0f)) {
@@ -525,14 +596,14 @@ class BotAiController {
                 return
             }
             bot.aiState = BotAiState.RETREAT
-            val cover = navGraph.findNearestCover(bot.x, bot.z, bot.lastKnownX, bot.lastKnownZ, colliders)
+            val cover = navGraph.findNearestCover(bot.x, bot.z, bot.lastKnownX, bot.lastKnownZ, colliders, sectorBounds)
             if (cover != null) {
                 bot.coverX = cover.first; bot.coverZ = cover.second; bot.hasCover = true
                 setPathTo(bot, cover.first, cover.second, navGraph)
             } else {
                 // Step back away from LKP
-                val awayX = (bot.x + (bot.x - bot.lastKnownX) * 0.4f).coerceIn(-205f, 205f)
-                val awayZ = (bot.z + (bot.z - bot.lastKnownZ) * 0.4f).coerceIn(-205f, 205f)
+                val awayX = clampX(bot.x + (bot.x - bot.lastKnownX) * 0.4f)
+                val awayZ = clampZ(bot.z + (bot.z - bot.lastKnownZ) * 0.4f)
                 setPathTo(bot, awayX, awayZ, navGraph)
             }
             return
@@ -553,9 +624,14 @@ class BotAiController {
                 }
             }
 
+            // Clear stale cover flag once cover maneuver finishes so bot can reposition to fresh cover later
+            if (bot.hasCover && bot.inCoverTimer <= 0f && bot.pathIdx >= bot.pathLen) {
+                bot.hasCover = false
+            }
+
             // Cover decision when reloading or taking hits
             if ((bot.reloadTimer > 0f || (bot.underAttackTimer > 2.5f && Random.nextFloat() < diff.coverUsageChance)) && !bot.hasCover) {
-                val cover = navGraph.findNearestCover(bot.x, bot.z, bot.lastKnownX, bot.lastKnownZ, colliders)
+                val cover = navGraph.findNearestCover(bot.x, bot.z, bot.lastKnownX, bot.lastKnownZ, colliders, sectorBounds)
                 if (cover != null) {
                     bot.coverX = cover.first; bot.coverZ = cover.second; bot.hasCover = true
                     bot.inCoverTimer = 2.6f
@@ -570,8 +646,8 @@ class BotAiController {
                 bot.aiState = BotAiState.FLANK
                 val dirX = dx / dist.coerceAtLeast(1f)
                 val dirZ = dz / dist.coerceAtLeast(1f)
-                val flankX = (bot.lastKnownX - dirZ * 18f * bot.strafeDir).coerceIn(-205f, 205f)
-                val flankZ = (bot.lastKnownZ + dirX * 18f * bot.strafeDir).coerceIn(-205f, 205f)
+                val flankX = clampX(bot.lastKnownX - dirZ * 18f * bot.strafeDir)
+                val flankZ = clampZ(bot.lastKnownZ + dirX * 18f * bot.strafeDir)
                 setPathTo(bot, flankX, flankZ, navGraph)
             } else {
                 bot.aiState = BotAiState.COMBAT
@@ -579,34 +655,52 @@ class BotAiController {
             return
         }
 
-        // 3. Lost sight of engaged enemy -> SEARCH around LKP
+        if (bot.hasCover && bot.inCoverTimer <= 0f && bot.pathIdx >= bot.pathLen) {
+            bot.hasCover = false
+        }
+
+        // 3. Lost sight of engaged enemy -> SEARCH around LKP (or duck behind cover while reloading)
         if (bot.searchTimer > 0f && bot.lkpConfidence > 0.12f) {
             bot.searchTimer = (bot.searchTimer - diff.decisionIntervalSec).coerceAtLeast(0f)
             bot.aiState = BotAiState.SEARCH
+            if (bot.reloadTimer > 0f && !bot.hasCover) {
+                val cover = navGraph.findNearestCover(bot.x, bot.z, bot.lastKnownX, bot.lastKnownZ, colliders, sectorBounds)
+                if (cover != null) {
+                    bot.coverX = cover.first; bot.coverZ = cover.second; bot.hasCover = true
+                    bot.inCoverTimer = 2.4f
+                    setPathTo(bot, cover.first, cover.second, navGraph)
+                    bot.repathTimer = 2.2f
+                    return
+                }
+            }
             if (bot.repathTimer <= 0f || bot.pathIdx >= bot.pathLen) {
-                val sx = (bot.lastKnownX + (Random.nextFloat() - 0.5f) * 14f).coerceIn(-205f, 205f)
-                val sz = (bot.lastKnownZ + (Random.nextFloat() - 0.5f) * 14f).coerceIn(-205f, 205f)
+                val sx = clampX(bot.lastKnownX + (Random.nextFloat() - 0.5f) * 14f)
+                val sz = clampZ(bot.lastKnownZ + (Random.nextFloat() - 0.5f) * 14f)
                 setPathTo(bot, sx, sz, navGraph)
                 bot.repathTimer = 2.4f
             }
             return
         }
 
-        // 4. Suspicious / Investigate sound or damage direction
-        if (bot.suspicionLevel >= 0.45f || bot.underAttackTimer > 0f) {
-            bot.aiState = if (bot.suspicionLevel >= 0.65f || bot.underAttackTimer > 0f) {
-                BotAiState.INVESTIGATE
-            } else {
-                BotAiState.SUSPICIOUS
-            }
-            if (bot.repathTimer <= 0f) {
+        // 4. Direct Damage -> ALERT; Heard Gunfire/Explosion/Footsteps -> rapid INVESTIGATE / SUSPICIOUS toward source
+        if (bot.underAttackTimer > 0f) {
+            bot.aiState = BotAiState.ALERT
+            if (bot.repathTimer <= 0f || bot.pathIdx >= bot.pathLen) {
                 setPathTo(bot, bot.investigateX, bot.investigateZ, navGraph)
-                bot.repathTimer = 2.0f
+                bot.repathTimer = 1.4f
+            }
+            return
+        }
+        if (bot.suspicionLevel >= 0.22f) {
+            bot.aiState = if (bot.suspicionLevel >= 0.45f) BotAiState.INVESTIGATE else BotAiState.SUSPICIOUS
+            if (bot.repathTimer <= 0f || bot.pathIdx >= bot.pathLen) {
+                setPathTo(bot, bot.investigateX, bot.investigateZ, navGraph)
+                bot.repathTimer = 1.4f
             }
             return
         }
 
-        // 5. Idle vs Patrol (or Objective Capture in Domination / KotH)
+        // 5. Dynamic Patrol (or Objective Capture in Domination / KotH) — never stay stuck in IDLE
         val objectiveTarget = pickObjectiveForBot(bot, objectives)
         if (objectiveTarget != null) {
             bot.aiState = BotAiState.PATROL
@@ -614,22 +708,41 @@ class BotAiController {
                 val ox = objectiveTarget.x + (Random.nextFloat() - 0.5f) * 8f
                 val oz = objectiveTarget.z + (Random.nextFloat() - 0.5f) * 8f
                 setPathTo(bot, ox, oz, navGraph)
-                bot.repathTimer = 3.2f
+                bot.repathTimer = 2.6f
             }
+            return
+        }
+
+        if (bot.aiState == BotAiState.IDLE && bot.idleTimer > 0f) {
             return
         }
 
         val dPatrolSq = (bot.patrolTargetX - bot.x) * (bot.patrolTargetX - bot.x) +
             (bot.patrolTargetZ - bot.z) * (bot.patrolTargetZ - bot.z)
-        if (dPatrolSq < 9f || (bot.aiState != BotAiState.PATROL && bot.aiState != BotAiState.IDLE)) {
-            if (Random.nextFloat() < 0.20f) {
+        if (dPatrolSq < 12f || bot.pathIdx >= bot.pathLen || (bot.aiState != BotAiState.PATROL)) {
+            if (bot.aiState == BotAiState.PATROL && Random.nextFloat() < 0.12f) {
                 bot.aiState = BotAiState.IDLE
+                bot.idleTimer = 1.0f
             } else {
                 bot.aiState = BotAiState.PATROL
-                val angle = Random.nextFloat() * 2f * PI.toFloat()
-                val rad = 18f + Random.nextFloat() * 26f
-                bot.patrolTargetX = (bot.patrolAnchorX + cos(angle) * rad).coerceIn(-205f, 205f)
-                bot.patrolTargetZ = (bot.patrolAnchorZ + sin(angle) * rad).coerceIn(-205f, 205f)
+                var foundPatrol = false
+                for (attempt in 0 until 6) {
+                    val angle = Random.nextFloat() * 2f * PI.toFloat()
+                    val rad = 18f + Random.nextFloat() * 32f
+                    val candX = clampX(bot.x + cos(angle) * rad, 5f)
+                    val candZ = clampZ(bot.z + sin(angle) * rad, 5f)
+                    if (navGraph.isWalkableWorld(candX, candZ)) {
+                        bot.patrolTargetX = candX
+                        bot.patrolTargetZ = candZ
+                        foundPatrol = true
+                        break
+                    }
+                }
+                if (!foundPatrol) {
+                    val angle = Random.nextFloat() * 2f * PI.toFloat()
+                    bot.patrolTargetX = clampX(bot.patrolAnchorX + cos(angle) * 20f, 5f)
+                    bot.patrolTargetZ = clampZ(bot.patrolAnchorZ + sin(angle) * 20f, 5f)
+                }
                 setPathTo(bot, bot.patrolTargetX, bot.patrolTargetZ, navGraph)
             }
         }
@@ -641,23 +754,25 @@ class BotAiController {
         bots: Array<BotEntity>,
         difficulty: BotDifficulty,
         colliders: List<BoxCollider>,
+        vehicles: List<RoadVehicle>,
         navGraph: WorldNavGraph,
         allowFire: Boolean,
         onFireShot: (BotEntity, Float, Float, Float, Float, Float, Float) -> Unit,
-        onThrowGrenade: (BotEntity, Float, Float, Float) -> Unit
+        onThrowGrenade: (BotEntity, Float, Float, Float) -> Unit,
+        sectorBounds: SectorBounds? = null
     ) {
         val archetypeSpeed = when (bot.archetype) {
-            BotArchetype.SCOUT -> 1.06f
-            BotArchetype.VANGUARD -> 0.96f
-            BotArchetype.HEAVY -> 0.78f
+            BotArchetype.SCOUT -> 1.12f
+            BotArchetype.VANGUARD -> 1.00f
+            BotArchetype.HEAVY -> 0.84f
         }
         val stateSpeed = when (bot.aiState) {
             BotAiState.IDLE -> 0f
-            BotAiState.PATROL -> 0.62f
-            BotAiState.SUSPICIOUS -> 0.48f
-            BotAiState.INVESTIGATE, BotAiState.SEARCH -> 0.78f
-            BotAiState.ALERT, BotAiState.FLANK, BotAiState.RETREAT, BotAiState.REGROUP -> 1.05f
-            BotAiState.COMBAT -> if (bot.inCoverTimer > 0f) 0.5f else 0.88f
+            BotAiState.PATROL -> 0.78f
+            BotAiState.SUSPICIOUS -> 0.72f
+            BotAiState.INVESTIGATE, BotAiState.SEARCH -> if (bot.suspicionLevel >= 0.70f) 1.08f else 0.98f
+            BotAiState.ALERT, BotAiState.FLANK, BotAiState.RETREAT, BotAiState.REGROUP -> 1.14f
+            BotAiState.COMBAT -> if (bot.inCoverTimer > 0f) 0.58f else 0.95f
             BotAiState.DEAD -> 0f
         }
         val moveSpeed = difficulty.moveSpeed * archetypeSpeed * stateSpeed
@@ -676,8 +791,8 @@ class BotAiController {
 
         when (bot.aiState) {
             BotAiState.IDLE -> {
-                // Slow scan while idling
-                bot.yawDeg = (bot.yawDeg + dt * 18f * bot.strafeDir) % 360f
+                // Slow scan while briefly pausing
+                bot.yawDeg = (bot.yawDeg + dt * 24f * bot.strafeDir) % 360f
             }
             BotAiState.SUSPICIOUS -> {
                 lookTargetX = bot.investigateX
@@ -689,9 +804,11 @@ class BotAiController {
             BotAiState.FLANK, BotAiState.RETREAT, BotAiState.REGROUP -> {
                 val dir = followPathDirection(bot)
                 desiredDirX = dir.first; desiredDirZ = dir.second
-                if (bot.aiState == BotAiState.FLANK || bot.aiState == BotAiState.ALERT || bot.aiState == BotAiState.SEARCH) {
-                    lookTargetX = bot.lastKnownX
-                    lookTargetZ = bot.lastKnownZ
+                if (bot.aiState == BotAiState.FLANK || bot.aiState == BotAiState.ALERT ||
+                    bot.aiState == BotAiState.SEARCH || bot.aiState == BotAiState.INVESTIGATE
+                ) {
+                    lookTargetX = if (bot.aiState == BotAiState.INVESTIGATE || bot.aiState == BotAiState.ALERT) bot.investigateX else bot.lastKnownX
+                    lookTargetZ = if (bot.aiState == BotAiState.INVESTIGATE || bot.aiState == BotAiState.ALERT) bot.investigateZ else bot.lastKnownZ
                 } else if (abs(desiredDirX) + abs(desiredDirZ) > 0.01f) {
                     lookTargetX = bot.x + desiredDirX * 10f
                     lookTargetZ = bot.z + desiredDirZ * 10f
@@ -716,30 +833,35 @@ class BotAiController {
                     val radial = when {
                         dist > maxR -> 0.85f
                         dist < minR -> -0.65f
-                        else -> 0f
+                        else -> 0.15f
                     }
-                    desiredDirX = nx * radial + perpX * bot.strafeDir * 0.72f
-                    desiredDirZ = nz * radial + perpZ * bot.strafeDir * 0.72f
+                    desiredDirX = nx * radial + perpX * bot.strafeDir * 0.78f
+                    desiredDirZ = nz * radial + perpZ * bot.strafeDir * 0.78f
                 }
             }
             BotAiState.DEAD -> Unit
         }
 
         // Smooth yaw turn
-        if (bot.aiState != BotAiState.IDLE) {
+        if (bot.aiState != BotAiState.IDLE && bot.staggerTimer <= 0f) {
             val ldx = lookTargetX - bot.x
             val ldz = lookTargetZ - bot.z
             if (ldx * ldx + ldz * ldz > 0.05f) {
                 val targetYaw = atan2(ldx, ldz) * 180f / PI.toFloat()
-                bot.yawDeg = approachAngleDeg(bot.yawDeg, targetYaw, dt * 280f)
+                bot.yawDeg = approachAngleDeg(bot.yawDeg, targetYaw, dt * 300f)
             }
         }
 
-        // Apply movement + friendly separation + obstacle sliding
+        // Apply movement + shockwave knockback + friendly separation + substepped obstacle/vehicle sliding
         val dLen = sqrt(desiredDirX * desiredDirX + desiredDirZ * desiredDirZ)
-        if (moveSpeed > 0.1f && dLen > 0.01f) {
-            var sx = (desiredDirX / dLen) * moveSpeed * dt
-            var sz = (desiredDirZ / dLen) * moveSpeed * dt
+        var stepDx = bot.knockVx * dt
+        var stepDz = bot.knockVz * dt
+        val isGroundedOnSurface = bot.knockVy <= 0.05f &&
+            bot.y <= TerrainSampler.getSupportSurfaceHeight(bot.x, bot.y, bot.z, colliders) + 0.12f
+
+        if (bot.staggerTimer <= 0f && isGroundedOnSurface && moveSpeed > 0.1f && dLen > 0.01f) {
+            stepDx += (desiredDirX / dLen) * moveSpeed * dt
+            stepDz += (desiredDirZ / dLen) * moveSpeed * dt
             // Light separation between active bots to prevent clumping
             for (other in bots) {
                 if (other.id == bot.id || !other.active || !other.alive) continue
@@ -748,22 +870,87 @@ class BotAiController {
                 val oSq = ox * ox + oz * oz
                 if (oSq in 0.01f..5.5f) {
                     val od = sqrt(oSq)
-                    sx += (ox / od) * 2.2f * dt
-                    sz += (oz / od) * 2.2f * dt
+                    stepDx += (ox / od) * 2.2f * dt
+                    stepDz += (oz / od) * 2.2f * dt
                 }
             }
-            val resolved = resolveBotCollision(bot.x + sx, bot.y, bot.z + sz, 0.70f, colliders)
-            bot.x = resolved.first.coerceIn(-222f, 222f)
-            bot.z = resolved.second.coerceIn(-222f, 222f)
-            bot.y = TerrainSampler.getSupportSurfaceHeight(bot.x, bot.y, bot.z, colliders)
-            bot.walkPhase += dt * moveSpeed * 1.1f
+            bot.walkPhase += dt * moveSpeed * 1.15f
             bot.isMoving = true
+        }
+
+        val resolved = resolveBotCollision(
+            startX = bot.x,
+            startZ = bot.z,
+            targetX = bot.x + stepDx,
+            y = bot.y,
+            targetZ = bot.z + stepDz,
+            radius = 0.70f,
+            colliders = colliders,
+            vehicles = vehicles
+        )
+        if (sectorBounds != null) {
+            bot.x = sectorBounds.clampX(resolved.first, 3.0f)
+            bot.z = sectorBounds.clampZ(resolved.second, 3.0f)
         } else {
-            bot.y = TerrainSampler.getSupportSurfaceHeight(bot.x, bot.y, bot.z, colliders)
+            val bLimit = WorldConstants.PLAYABLE_HALF_SIZE
+            bot.x = resolved.first.coerceIn(-bLimit, bLimit)
+            bot.z = resolved.second.coerceIn(-bLimit, bLimit)
+        }
+
+        // Vertical shockwave launch & gravity integration
+        val supportY = TerrainSampler.getSupportSurfaceHeight(bot.x, bot.y, bot.z, colliders)
+        if (bot.knockVy != 0f || bot.y > supportY + 0.02f) {
+            bot.knockVy -= 24f * dt
+            val nextY = bot.y + bot.knockVy * dt
+            if (nextY <= supportY) {
+                bot.y = supportY
+                bot.knockVy = 0f
+            } else {
+                bot.y = nextY
+            }
+        } else {
+            bot.y = supportY
+        }
+
+        // Decay horizontal shockwave velocity
+        val knockDecay = if (bot.y <= supportY + 0.05f) 6.5f else 1.5f
+        bot.knockVx *= (1f - min(1f, dt * knockDecay))
+        bot.knockVz *= (1f - min(1f, dt * knockDecay))
+        if (abs(bot.knockVx) < 0.05f) bot.knockVx = 0f
+        if (abs(bot.knockVz) < 0.05f) bot.knockVz = 0f
+
+        // Anti-stuck detector: if intending to move but pinned against cover/corner, pick alternate open node
+        if (bot.isMoving) {
+            bot.stuckTimer += dt
+            if (bot.stuckTimer >= 0.95f) {
+                val movedSq = (bot.x - bot.lastProgressX) * (bot.x - bot.lastProgressX) +
+                    (bot.z - bot.lastProgressZ) * (bot.z - bot.lastProgressZ)
+                bot.lastProgressX = bot.x
+                bot.lastProgressZ = bot.z
+                bot.stuckTimer = 0f
+                if (movedSq < 0.25f) {
+                    bot.strafeDir = -bot.strafeDir
+                    val ang = Random.nextFloat() * 2f * PI.toFloat()
+                    val altX = sectorBounds?.clampX(bot.x + cos(ang) * 18f, 5f)
+                        ?: (bot.x + cos(ang) * 20f).coerceIn(-(WorldConstants.PLAYABLE_HALF_SIZE - 4f), WorldConstants.PLAYABLE_HALF_SIZE - 4f)
+                    val altZ = sectorBounds?.clampZ(bot.z + sin(ang) * 18f, 5f)
+                        ?: (bot.z + sin(ang) * 20f).coerceIn(-(WorldConstants.PLAYABLE_HALF_SIZE - 4f), WorldConstants.PLAYABLE_HALF_SIZE - 4f)
+                    if (navGraph.isWalkableWorld(altX, altZ)) {
+                        setPathTo(bot, altX, altZ, navGraph)
+                    } else {
+                        bot.pathLen = 0
+                        bot.pathIdx = 0
+                    }
+                }
+            }
+        } else {
+            bot.stuckTimer = 0f
+            bot.lastProgressX = bot.x
+            bot.lastProgressZ = bot.z
         }
 
         // Combat Firing & Limited Grenade Throw
-        if (!allowFire) return
+        if (!allowFire || bot.staggerTimer > 0f) return
 
         // Throw grenade occasionally if target lost behind cover near LKP or grouped
         if ((bot.aiState == BotAiState.SEARCH || bot.aiState == BotAiState.COMBAT) &&
@@ -895,41 +1082,85 @@ class BotAiController {
     }
 
     private fun resolveBotCollision(
-        x: Float, y: Float, z: Float, radius: Float,
-        colliders: List<BoxCollider>
+        startX: Float,
+        startZ: Float,
+        targetX: Float,
+        y: Float,
+        targetZ: Float,
+        radius: Float,
+        colliders: List<BoxCollider>,
+        vehicles: List<RoadVehicle>
     ): Pair<Float, Float> {
-        var rx = x
-        var rz = z
-        repeat(2) {
-            for (c in colliders) {
-                if (y + 1.8f < c.minY - 0.8f || y > c.maxY - 0.3f) continue
-                val closestX = rx.coerceIn(c.minX, c.maxX)
-                val closestZ = rz.coerceIn(c.minZ, c.maxZ)
-                val dx = rx - closestX
-                val dz = rz - closestZ
-                val distSq = dx * dx + dz * dz
-                if (distSq < radius * radius) {
-                    if (distSq > 1e-5f) {
-                        val dist = sqrt(distSq)
-                        val push = radius - dist
-                        rx += (dx / dist) * push
-                        rz += (dz / dist) * push
+        val moveDx = targetX - startX
+        val moveDz = targetZ - startZ
+        val moveDist = sqrt(moveDx * moveDx + moveDz * moveDz)
+        val substeps = max(1, kotlin.math.ceil((moveDist / 0.20f).toDouble()).toInt().coerceAtMost(8))
+        var rx = startX
+        var rz = startZ
+
+        for (step in 1..substeps) {
+            rx += moveDx / substeps
+            rz += moveDz / substeps
+            repeat(3) {
+                for (c in colliders) {
+                    if (y + 1.95f < c.minY - 0.5f || c.maxY <= y + 0.45f) continue
+                    val push = pushBotOutOfBox(rx, rz, radius, c.minX, c.maxX, c.minZ, c.maxZ)
+                    rx = push.first
+                    rz = push.second
+                }
+                for (v in vehicles) {
+                    if (!v.alive) continue
+                    val vx = if (v.isStatic) v.fixedCoord else if (v.laneAxisX) v.pos else v.fixedCoord
+                    val vz = if (v.isStatic) v.pos else if (v.laneAxisX) v.fixedCoord else v.pos
+                    val vy = TerrainSampler.getGroundHeight(vx, vz)
+                    if (y + 1.95f < vy - 0.5f || y > vy + v.bodyHeight - 0.2f) continue
+                    val hw: Float
+                    val hl: Float
+                    if (v.isStatic) {
+                        val rad = Math.toRadians(v.staticRotY.toDouble())
+                        val c = abs(cos(rad)).toFloat()
+                        val s = abs(sin(rad)).toFloat()
+                        hw = v.halfWidth * c + v.halfLength * s
+                        hl = v.halfWidth * s + v.halfLength * c
                     } else {
-                        val dL = abs(rx - c.minX)
-                        val dR = abs(c.maxX - rx)
-                        val dB = abs(rz - c.minZ)
-                        val dF = abs(c.maxZ - rz)
-                        val m = min(min(dL, dR), min(dB, dF))
-                        when (m) {
-                            dL -> rx = c.minX - radius
-                            dR -> rx = c.maxX + radius
-                            dB -> rz = c.minZ - radius
-                            else -> rz = c.maxZ + radius
-                        }
+                        hw = if (v.laneAxisX) v.halfLength else v.halfWidth
+                        hl = if (v.laneAxisX) v.halfWidth else v.halfLength
                     }
+                    val push = pushBotOutOfBox(rx, rz, radius, vx - hw, vx + hw, vz - hl, vz + hl)
+                    rx = push.first
+                    rz = push.second
                 }
             }
         }
         return rx to rz
+    }
+
+    private fun pushBotOutOfBox(
+        rx: Float, rz: Float, radius: Float,
+        minX: Float, maxX: Float, minZ: Float, maxZ: Float
+    ): Pair<Float, Float> {
+        val closestX = rx.coerceIn(minX, maxX)
+        val closestZ = rz.coerceIn(minZ, maxZ)
+        val dx = rx - closestX
+        val dz = rz - closestZ
+        val distSq = dx * dx + dz * dz
+        if (distSq >= radius * radius) return rx to rz
+        return if (distSq > 1e-5f) {
+            val dist = sqrt(distSq)
+            val push = radius - dist
+            (rx + (dx / dist) * push) to (rz + (dz / dist) * push)
+        } else {
+            val dL = abs(rx - minX)
+            val dR = abs(maxX - rx)
+            val dB = abs(rz - minZ)
+            val dF = abs(maxZ - rz)
+            val m = min(min(dL, dR), min(dB, dF))
+            when (m) {
+                dL -> (minX - radius) to rz
+                dR -> (maxX + radius) to rz
+                dB -> rx to (minZ - radius)
+                else -> rx to (maxZ + radius)
+            }
+        }
     }
 }

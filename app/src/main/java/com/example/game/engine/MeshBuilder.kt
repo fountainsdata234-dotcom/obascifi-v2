@@ -8,7 +8,8 @@ import kotlin.math.sqrt
 class MeshBuilder(initialVertexCapacity: Int = 2048) {
     private val vertices = ArrayList<Float>(initialVertexCapacity * GpuMesh.FLOATS_PER_VERTEX)
     private val indices = ArrayList<Int>(initialVertexCapacity * 2)
-    private var vertexCount = 0
+    var vertexCount = 0
+        private set
 
     fun addVertex(
         x: Float, y: Float, z: Float,
@@ -128,8 +129,8 @@ class MeshBuilder(initialVertexCapacity: Int = 2048) {
             val i1 = addVertex(x10, y0, z10, c1, 0.15f, s1, r, g, b, emissive, surfaceType)
             val i2 = addVertex(x11, y1, z11, c1, 0.15f, s1, r, g, b, emissive, surfaceType)
             val i3 = addVertex(x01, y1, z01, c0, 0.15f, s0, r, g, b, emissive, surfaceType)
-            addTriangle(i0, i1, i2)
-            addTriangle(i0, i2, i3)
+            addTriangle(i0, i2, i1)
+            addTriangle(i0, i3, i2)
 
             if (capTop && radiusTop > 0.01f) {
                 val topCenter = addVertex(cx, y1, cz, 0f, 1f, 0f, r, g, b, emissive, surfaceType)
@@ -169,8 +170,8 @@ class MeshBuilder(initialVertexCapacity: Int = 2048) {
                 val bIdx = baseIdx + (i + 1) * stride + j
                 val c = baseIdx + (i + 1) * stride + (j + 1)
                 val d = baseIdx + i * stride + (j + 1)
-                addTriangle(a, bIdx, c)
-                addTriangle(a, c, d)
+                addTriangle(a, c, bIdx)
+                addTriangle(a, d, c)
             }
         }
     }
@@ -204,6 +205,151 @@ class MeshBuilder(initialVertexCapacity: Int = 2048) {
                 addTriangle(bIdx, bIdx + 1, a + 1)
             }
         }
+    }
+
+    private fun addRevolvedZRingSegment(
+        z0: Float, r0: Float, cr0: Float, cg0: Float, cb0: Float,
+        z1: Float, r1: Float, cr1: Float, cg1: Float, cb1: Float,
+        segments: Int,
+        surfaceType: Float = 0.05f
+    ) {
+        val step = (2.0 * PI / segments).toFloat()
+        val dz = (z1 - z0).coerceAtLeast(1e-4f)
+        val dr = r0 - r1
+        val normLen = sqrt(dz * dz + dr * dr).coerceAtLeast(1e-4f)
+        val radialScale = dz / normLen
+        val nzSlope = dr / normLen
+
+        for (i in 0 until segments) {
+            val a0 = i * step
+            val a1 = (i + 1) * step
+            val c0 = cos(a0); val s0 = sin(a0)
+            val c1 = cos(a1); val s1 = sin(a1)
+
+            val nx0 = c0 * radialScale; val ny0 = s0 * radialScale
+            val nx1 = c1 * radialScale; val ny1 = s1 * radialScale
+
+            val i00 = addVertex(c0 * r0, s0 * r0, z0, nx0, ny0, nzSlope, cr0, cg0, cb0, 0f, surfaceType)
+            val i10 = addVertex(c1 * r0, s1 * r0, z0, nx1, ny1, nzSlope, cr0, cg0, cb0, 0f, surfaceType)
+            val i11 = addVertex(c1 * r1, s1 * r1, z1, nx1, ny1, nzSlope, cr1, cg1, cb1, 0f, surfaceType)
+            val i01 = addVertex(c0 * r1, s0 * r1, z1, nx0, ny0, nzSlope, cr1, cg1, cb1, 0f, surfaceType)
+
+            if (r0 > 0.001f) addTriangle(i00, i10, i11)
+            if (r1 > 0.001f) addTriangle(i00, i11, i01)
+        }
+    }
+
+    /**
+     * Sleek revolved aerodynamic plasma/tracer bullet oriented along +Z:
+     * needle/ogive tip -> streamlined jacket -> smooth tapered wake cone (zero boxy rectangles).
+     */
+    fun addSleekProjectileRound(segments: Int = 10) {
+        // Tapered energy wake tail (-0.82 -> -0.18)
+        addRevolvedZRingSegment(-0.82f, 0.002f, 0.55f, 0.48f, 0.46f, -0.45f, 0.044f, 0.78f, 0.72f, 0.70f, segments)
+        addRevolvedZRingSegment(-0.45f, 0.044f, 0.78f, 0.72f, 0.70f, -0.16f, 0.072f, 0.94f, 0.92f, 0.90f, segments)
+        // Streamlined cylindrical core body (-0.16 -> +0.24)
+        addRevolvedZRingSegment(-0.16f, 0.072f, 0.94f, 0.92f, 0.90f, 0.24f, 0.072f, 1.0f, 0.98f, 0.96f, segments)
+        // Ogive ballistic nose cone (+0.24 -> +0.58)
+        addRevolvedZRingSegment(0.24f, 0.072f, 1.0f, 0.98f, 0.96f, 0.42f, 0.046f, 1.0f, 1.0f, 0.98f, segments)
+        addRevolvedZRingSegment(0.42f, 0.046f, 1.0f, 1.0f, 0.98f, 0.58f, 0.002f, 1.0f, 1.0f, 1.0f, segments)
+    }
+
+    /**
+     * Sharp turbulent combustion fireball core with tight thermal falloff
+     * (incandescent core -> fiery vermilion tongues, avoiding puffy cartoon balls).
+     */
+    fun addFlameCluster() {
+        addSphere(0f, 0f, 0f, 0.50f, 5, 7, 1.0f, 0.92f, 0.65f)
+        addSphere(0.28f, 0.24f, 0.12f, 0.38f, 4, 6, 0.98f, 0.42f, 0.10f)
+        addSphere(-0.26f, 0.20f, -0.16f, 0.36f, 4, 6, 0.95f, 0.32f, 0.06f)
+        addSphere(0.10f, -0.16f, -0.26f, 0.34f, 4, 6, 0.88f, 0.22f, 0.05f)
+        addSphere(-0.14f, 0.42f, 0.20f, 0.30f, 4, 6, 0.82f, 0.16f, 0.04f)
+    }
+
+    /**
+     * Sleek downward-oriented (-Y) jetpack ion plasma thruster plume with shock-diamond contour.
+     * Origin (0,0,0) sits directly at the thruster nozzle mouth.
+     */
+    fun addThrusterPlumeCone(
+        topRadius: Float = 0.09f,
+        length: Float = 1.0f,
+        segments: Int = 12
+    ) {
+        val rings = listOf(
+            0.00f to (topRadius * 0.78f),
+            0.14f to (topRadius * 1.15f),
+            0.32f to (topRadius * 0.62f), // shock diamond pinch 1
+            0.50f to (topRadius * 0.92f),
+            0.70f to (topRadius * 0.44f), // shock diamond pinch 2
+            0.88f to (topRadius * 0.22f),
+            1.00f to 0.004f
+        )
+        val step = (2.0 * PI / segments).toFloat()
+        for (k in 0 until rings.size - 1) {
+            val y0 = -rings[k].first * length
+            val r0 = rings[k].second
+            val y1 = -rings[k + 1].first * length
+            val r1 = rings[k + 1].second
+            val heat0 = (1f - rings[k].first * 0.55f).coerceIn(0.35f, 1f)
+            val heat1 = (1f - rings[k + 1].first * 0.55f).coerceIn(0.25f, 1f)
+            for (i in 0 until segments) {
+                val a0 = i * step
+                val a1 = (i + 1) * step
+                val c0 = cos(a0); val s0 = sin(a0)
+                val c1 = cos(a1); val s1 = sin(a1)
+                val i00 = addVertex(c0 * r0, y0, s0 * r0, c0, 0.2f, s0, heat0, heat0, 1f, 0f, 0.05f)
+                val i10 = addVertex(c1 * r0, y0, s1 * r0, c1, 0.2f, s1, heat0, heat0, 1f, 0f, 0.05f)
+                val i11 = addVertex(c1 * r1, y1, s1 * r1, c1, 0.2f, s1, heat1, heat1, 1f, 0f, 0.05f)
+                val i01 = addVertex(c0 * r1, y1, s0 * r1, c0, 0.2f, s0, heat1, heat1, 1f, 0f, 0.05f)
+                addTriangle(i00, i11, i10)
+                addTriangle(i00, i01, i11)
+            }
+        }
+    }
+
+    /**
+     * Multi-band glowing Battle Royale safe-zone storm barrier (unit radius 1.0, height ~38m).
+     * Built from crisp horizontal energy bands + vertical pylons for reliable GLES 3.0 sorting.
+     */
+    fun addZoneWallRing(radius: Float = 1.0f, height: Float = 38f, segments: Int = 48) {
+        for (bandY in listOf(0.55f, 3.2f, 7.5f, 14f, 22f, 32f)) {
+            val tube = if (bandY < 1.0f) 0.024f else 0.012f
+            addTorusRing(0f, bandY, 0f, radius, tube, segments, 4, 0.35f, 0.88f, 1.0f)
+        }
+        val step = (2.0 * PI / 16).toFloat()
+        for (i in 0 until 16) {
+            val a = i * step
+            val px = cos(a) * radius
+            val pz = sin(a) * radius
+            addCylinder(px, 0f, pz, 0.010f, 0.008f, height, 4, 0.28f, 0.85f, 1.0f, capTop = false)
+        }
+    }
+
+    /**
+     * Multi-puff volumetric charcoal-ash smoke cluster (lit PBR with warm ember undersides).
+     */
+    fun addSmokeCluster() {
+        addSphere(0f, 0f, 0f, 0.68f, 5, 7, 0.86f, 0.78f, 0.74f)
+        addSphere(0.34f, 0.24f, 0.12f, 0.54f, 4, 6, 0.96f, 0.92f, 0.90f)
+        addSphere(-0.32f, 0.16f, -0.22f, 0.52f, 4, 6, 0.90f, 0.85f, 0.82f)
+        addSphere(0.08f, -0.22f, 0.28f, 0.48f, 4, 6, 1.0f, 0.68f, 0.45f)
+    }
+
+    /**
+     * Pointed hot shrapnel / spark streak aligned along +Z velocity direction.
+     */
+    fun addSparkStreak() {
+        addRevolvedZRingSegment(-0.55f, 0.002f, 0.75f, 0.28f, 0.08f, 0.05f, 0.055f, 1.0f, 0.76f, 0.26f, 6)
+        addRevolvedZRingSegment(0.05f, 0.055f, 1.0f, 0.76f, 0.26f, 0.42f, 0.002f, 1.0f, 0.96f, 0.78f, 6)
+    }
+
+    /**
+     * Low-profile ground blast scorch / crater pad with dark charred soot core & glowing ember rim.
+     */
+    fun addBlastScorchDisc() {
+        addCylinder(0f, 0.0f, 0f, 1.0f, 0.92f, 0.035f, 16, 0.11f, 0.09f, 0.08f, surfaceType = 0.92f)
+        addCylinder(0f, 0.02f, 0f, 0.62f, 0.56f, 0.035f, 14, 0.06f, 0.05f, 0.05f, surfaceType = 0.95f)
+        addTorusRing(0f, 0.04f, 0f, 0.68f, 0.035f, 18, 5, 0.85f, 0.20f, 0.04f, surfaceType = 0.80f)
     }
 
     fun buildGpuMesh(): GpuMesh {

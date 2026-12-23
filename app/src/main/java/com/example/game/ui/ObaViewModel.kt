@@ -4,6 +4,7 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.game.audio.GameAudioManager
+import com.example.game.audio.TactileFeedbackManager
 import com.example.game.data.SettingsRepository
 import com.example.game.engine.WorldSimulation
 import com.example.game.model.BotDifficulty
@@ -32,6 +33,7 @@ class ObaViewModel(application: Application) : AndroidViewModel(application) {
 
     private val repository = SettingsRepository(application)
     private val audioManager = GameAudioManager(application)
+    private val tactileManager = TactileFeedbackManager(application)
     val simulation = WorldSimulation()
 
     private val _screenState = MutableStateFlow(GameScreenState.DEPLOY)
@@ -48,6 +50,9 @@ class ObaViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _lobbyFocus = MutableStateFlow(LobbyZoneFocus.OPERATIVE)
     val lobbyFocus: StateFlow<LobbyZoneFocus> = _lobbyFocus.asStateFlow()
+
+    private val _lobbyPreviewWeapon = MutableStateFlow(WeaponType.PULSE_CARBINE)
+    val lobbyPreviewWeapon: StateFlow<WeaponType> = _lobbyPreviewWeapon.asStateFlow()
 
     init {
         viewModelScope.launch {
@@ -70,16 +75,51 @@ class ObaViewModel(application: Application) : AndroidViewModel(application) {
                 audioManager.playUiConfirm()
             }
         }
-        simulation.onPlayerFired = { weapon -> audioManager.playWeaponShot(weapon) }
+        simulation.onPlayerFired = { weapon ->
+            audioManager.playWeaponShot(weapon)
+            tactileManager.vibrateWeaponShot(weapon)
+        }
         simulation.onBotFired = { dist -> audioManager.playBotShot(dist) }
         simulation.onReloadStarted = { weapon -> audioManager.playReload(weapon) }
         simulation.onEmptyClick = { audioManager.playEmptyClick() }
         simulation.onWeaponSwitched = { audioManager.playWeaponSwitch() }
         simulation.onGrenadeThrown = { dist -> audioManager.playGrenadeThrow(dist) }
-        simulation.onExplosion = { dist, heavy -> audioManager.playExplosion(dist, heavy) }
-        simulation.onEnemyHit = { isArmor -> audioManager.playHitConfirm(isArmor) }
-        simulation.onPlayerDamaged = { audioManager.playPlayerDamaged() }
-        simulation.onFootstep = { isSprint -> audioManager.playFootstep(isSprint) }
+        simulation.onExplosion = { dist, heavy ->
+            audioManager.playExplosion(dist, heavy)
+            tactileManager.vibrateExplosion(dist, heavy)
+        }
+        simulation.onEnemyHit = { isArmor ->
+            audioManager.playHitConfirm(isArmor)
+            tactileManager.vibrateHitConfirm(isArmor)
+        }
+        simulation.onPlayerDamaged = {
+            audioManager.playPlayerDamaged()
+            tactileManager.vibratePlayerDamaged()
+        }
+        simulation.onFootstep = { isSprint ->
+            audioManager.playFootstep(isSprint)
+            tactileManager.vibrateFootstep(isSprint)
+        }
+        simulation.onPlayerLanded = {
+            audioManager.playFootstep(isSprint = true)
+            tactileManager.vibrateLanding()
+        }
+        simulation.onMechStep = { dist, heavy -> audioManager.playMechStep(dist, heavy) }
+        simulation.onMechServo = { dist -> audioManager.playMechServo(dist) }
+        simulation.onMechDestroyed = { dist -> audioManager.playMechDestruction(dist) }
+        simulation.onSurfaceImpact = { dist -> audioManager.playBulletImpact(dist) }
+        simulation.onDeployDoorOpen = {
+            audioManager.playMechServo(0f)
+        }
+        simulation.onDeployEyePeakClosed = {
+            viewModelScope.launch {
+                val current = _settings.value
+                _matchResult.value = null
+                simulation.deployToSector(current.selectedSector, current)
+                _screenState.value = GameScreenState.PLAYING
+                audioManager.playUiConfirm()
+            }
+        }
     }
 
     private fun applySettingsState(next: GameSettings) {
@@ -87,6 +127,7 @@ class ObaViewModel(application: Application) : AndroidViewModel(application) {
         simulation.settings = next
         audioManager.enabled = next.soundEnabled
         audioManager.masterVolume = next.sfxVolume
+        tactileManager.enabled = next.hapticsEnabled
     }
 
     fun playUiClick() = audioManager.playUiClick()
@@ -121,6 +162,11 @@ class ObaViewModel(application: Application) : AndroidViewModel(application) {
         updateSettings { it.copy(botCount = count.coerceIn(4, 14)) }
     }
 
+    fun selectMatchDurationMin(minutes: Int) {
+        audioManager.playUiClick()
+        updateSettings { it.copy(matchDurationMin = minutes.coerceIn(2, 20)) }
+    }
+
     fun setTrainingMovingTargets(moving: Boolean) {
         audioManager.playUiClick()
         updateSettings { updated ->
@@ -135,6 +181,12 @@ class ObaViewModel(application: Application) : AndroidViewModel(application) {
     fun selectOperativeSkin(skin: OperativeSkin) {
         audioManager.playWeaponSwitch()
         updateSettings { it.copy(operativeSkin = skin) }
+    }
+
+    fun selectLobbyPreviewWeapon(weapon: WeaponType) {
+        audioManager.playWeaponSwitch()
+        _lobbyPreviewWeapon.value = weapon
+        simulation.previewLobbyWeapon(weapon)
     }
 
     fun selectDifficulty(difficulty: BotDifficulty) {
@@ -192,10 +244,7 @@ class ObaViewModel(application: Application) : AndroidViewModel(application) {
 
     fun deploy() {
         audioManager.playUiConfirm()
-        val current = _settings.value
-        _matchResult.value = null
-        simulation.deployToSector(current.selectedSector, current)
-        _screenState.value = GameScreenState.PLAYING
+        simulation.startDeployTransition()
     }
 
     fun pauseGame() {
@@ -222,6 +271,7 @@ class ObaViewModel(application: Application) : AndroidViewModel(application) {
         audioManager.playUiBack()
         simulation.enterLobby()
         _lobbyFocus.value = LobbyZoneFocus.OPERATIVE
+        _lobbyPreviewWeapon.value = simulation.currentWeapon
         _screenState.value = GameScreenState.DEPLOY
     }
 

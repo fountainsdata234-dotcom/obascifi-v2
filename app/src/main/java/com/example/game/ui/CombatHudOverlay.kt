@@ -6,7 +6,9 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -20,6 +22,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -59,14 +62,17 @@ import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.game.engine.PlayerInputState
 import com.example.game.model.GameMode
 import com.example.game.model.HudControlPlacement
 import com.example.game.model.HudElementId
 import com.example.game.model.HudState
 import com.example.game.model.MatchPhase
+import com.example.game.model.TargetMarkerBlip
 import com.example.game.model.TeamSide
 import com.example.game.model.WeaponType
 import com.example.game.model.defaultHudLayout
@@ -133,6 +139,10 @@ fun CombatHudOverlay(
                 }
         )
 
+        if (hud.matchPhase == MatchPhase.ACTIVE_MATCH && hud.targetMarkers.isNotEmpty()) {
+            EnemyHeadBarsOverlay(markers = hud.targetMarkers)
+        }
+
         if (hud.damageFlashAlpha > 0.01f) {
             Box(
                 modifier = Modifier
@@ -156,23 +166,25 @@ fun CombatHudOverlay(
             modifier = Modifier
                 .fillMaxSize()
                 .windowInsetsPadding(WindowInsets.safeDrawing)
-                .padding(horizontal = 16.dp, vertical = 12.dp)
+                .padding(horizontal = 12.dp, vertical = 10.dp)
         ) {
             val orderedIds = HudElementId.entries
             val placements = orderedIds.map { placement(it) }
+            val uiScale = min(maxWidth.value / 820f, maxHeight.value / 400f).coerceIn(0.72f, 1.15f)
+            val compactWidth = maxWidth < 700.dp
 
             Layout(
                 modifier = Modifier.fillMaxSize(),
                 content = {
                     // 1. RADAR
-                    val radarScale = placement(HudElementId.RADAR).scale
+                    val radarScale = placement(HudElementId.RADAR).scale * uiScale
                     TacticalRadar(
                         hud = hud,
-                        sizeDp = (94.dp * radarScale).coerceAtLeast(56.dp)
+                        sizeDp = (92.dp * radarScale).coerceAtLeast(52.dp)
                     )
 
                     // 2. SECTOR_BADGE
-                    val sectorScale = placement(HudElementId.SECTOR_BADGE).scale
+                    val sectorScale = placement(HudElementId.SECTOR_BADGE).scale * uiScale
                     Surface(
                         modifier = Modifier.graphicsLayer(scaleX = sectorScale, scaleY = sectorScale),
                         shape = RoundedCornerShape(8.dp),
@@ -183,18 +195,21 @@ fun CombatHudOverlay(
                             Text(
                                 text = hud.currentSector.displayName.uppercase(),
                                 style = MaterialTheme.typography.labelLarge,
-                                color = TacticalCyan
+                                color = TacticalCyan,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                             Text(
                                 text = "${hud.timeLabel} · ${hud.fps} FPS",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = TextSecondary
+                                color = TextSecondary,
+                                maxLines = 1
                             )
                         }
                     }
 
                     // 3. SCOREBOARD
-                    val boardScale = placement(HudElementId.SCOREBOARD).scale
+                    val boardScale = placement(HudElementId.SCOREBOARD).scale * uiScale
                     Column(
                         modifier = Modifier.graphicsLayer(scaleX = boardScale, scaleY = boardScale),
                         horizontalAlignment = Alignment.CenterHorizontally,
@@ -228,7 +243,7 @@ fun CombatHudOverlay(
                     }
 
                     // 4. VITALS
-                    val vitalsScale = placement(HudElementId.VITALS).scale
+                    val vitalsScale = placement(HudElementId.VITALS).scale * uiScale
                     Surface(
                         modifier = Modifier.graphicsLayer(scaleX = vitalsScale, scaleY = vitalsScale),
                         shape = RoundedCornerShape(8.dp),
@@ -237,7 +252,7 @@ fun CombatHudOverlay(
                     ) {
                         Column(
                             modifier = Modifier
-                                .width(154.dp)
+                                .width(if (compactWidth) 136.dp else 154.dp)
                                 .padding(horizontal = 10.dp, vertical = 7.dp),
                             verticalArrangement = Arrangement.spacedBy(5.dp)
                         ) {
@@ -252,7 +267,7 @@ fun CombatHudOverlay(
                     }
 
                     // 5. PAUSE_BUTTON
-                    val pauseSize = (48.dp * placement(HudElementId.PAUSE_BUTTON).scale).coerceAtLeast(48.dp)
+                    val pauseSize = (48.dp * placement(HudElementId.PAUSE_BUTTON).scale * uiScale).coerceAtLeast(48.dp)
                     Surface(
                         shape = RoundedCornerShape(10.dp),
                         color = SlateGlass,
@@ -269,38 +284,50 @@ fun CombatHudOverlay(
                     }
 
                     // 6. JOYSTICK
-                    val joySize = (134.dp * joyPlacement.scale).coerceAtLeast(88.dp)
+                    val joySize = (134.dp * joyPlacement.scale * uiScale).coerceAtLeast(88.dp)
                     VirtualJoystick(
                         inputState = inputState,
                         isSprinting = hud.isSprinting,
                         sizeDp = joySize
                     )
 
-                    // 7. WEAPON_BAR
-                    val weaponScale = placement(HudElementId.WEAPON_BAR).scale
+                    // 7. WEAPON_BAR (Sleek bottom-center dock clear of joystick & right thumb arc)
+                    val weaponScale = placement(HudElementId.WEAPON_BAR).scale * uiScale
                     Row(
                         modifier = Modifier.graphicsLayer(scaleX = weaponScale, scaleY = weaponScale),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(if (compactWidth) 4.dp else 6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        WeaponType.entries.forEach { w ->
-                            val active = hud.currentWeapon == w
-                            Surface(
-                                modifier = Modifier
-                                    .height(48.dp)
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .clickable { onSwitchWeapon(w) }
-                                    .testTag("weapon_${w.shortCode.lowercase()}"),
-                                shape = RoundedCornerShape(8.dp),
-                                color = if (active) TacticalCyan.copy(alpha = 0.22f) else SlateGlass,
-                                border = BorderStroke(1.dp, if (active) TacticalCyan else TitaniumBorder)
-                            ) {
-                                Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 10.dp)) {
-                                    Text(
-                                        text = w.shortCode,
-                                        style = MaterialTheme.typography.labelLarge,
-                                        color = if (active) TacticalCyan else TextSecondary
-                                    )
+                        Row(
+                            modifier = Modifier
+                                .widthIn(max = if (compactWidth) 216.dp else 320.dp)
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(if (compactWidth) 4.dp else 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            WeaponType.entries.forEach { w ->
+                                val active = hud.currentWeapon == w
+                                val wAccent = Color(w.colorR, w.colorG, w.colorB)
+                                Surface(
+                                    modifier = Modifier
+                                        .height(48.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable { onSwitchWeapon(w) }
+                                        .testTag("weapon_${w.shortCode.lowercase()}"),
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = if (active) wAccent.copy(alpha = 0.24f) else SlateGlass,
+                                    border = BorderStroke(1.dp, if (active) wAccent else TitaniumBorder)
+                                ) {
+                                    Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = if (compactWidth) 8.dp else 10.dp)) {
+                                        Text(
+                                            text = w.shortCode,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                            color = if (active) wAccent else TextSecondary,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -311,11 +338,11 @@ fun CombatHudOverlay(
                             border = BorderStroke(1.dp, TitaniumBorder)
                         ) {
                             Column(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
                                 horizontalAlignment = Alignment.End
                             ) {
                                 Text(
-                                    text = hud.currentWeapon.displayName.uppercase(),
+                                    text = hud.currentWeapon.shortCode,
                                     style = MaterialTheme.typography.labelSmall,
                                     color = TacticalCyan
                                 )
@@ -329,7 +356,7 @@ fun CombatHudOverlay(
                     }
 
                     // 8. CROUCH_BUTTON
-                    val crouchSize = (48.dp * placement(HudElementId.CROUCH_BUTTON).scale).coerceAtLeast(48.dp)
+                    val crouchSize = (48.dp * placement(HudElementId.CROUCH_BUTTON).scale * uiScale).coerceAtLeast(48.dp)
                     Surface(
                         modifier = Modifier
                             .size(crouchSize)
@@ -351,7 +378,7 @@ fun CombatHudOverlay(
                     }
 
                     // 9. GRENADE_BUTTON
-                    val grenadeSize = (48.dp * placement(HudElementId.GRENADE_BUTTON).scale).coerceAtLeast(48.dp)
+                    val grenadeSize = (48.dp * placement(HudElementId.GRENADE_BUTTON).scale * uiScale).coerceAtLeast(48.dp)
                     val hasGrenade = hud.grenadesRemaining > 0
                     val grenadeReady = hasGrenade && hud.grenadeCooldownProgress >= 0.99f
                     Box(
@@ -403,7 +430,7 @@ fun CombatHudOverlay(
                     }
 
                     // 10. RELOAD_BUTTON
-                    val reloadSize = (48.dp * placement(HudElementId.RELOAD_BUTTON).scale).coerceAtLeast(48.dp)
+                    val reloadSize = (48.dp * placement(HudElementId.RELOAD_BUTTON).scale * uiScale).coerceAtLeast(48.dp)
                     Surface(
                         modifier = Modifier
                             .size(reloadSize)
@@ -425,7 +452,7 @@ fun CombatHudOverlay(
                     }
 
                     // 11. AIM_BUTTON
-                    val aimSize = (54.dp * placement(HudElementId.AIM_BUTTON).scale).coerceAtLeast(48.dp)
+                    val aimSize = (54.dp * placement(HudElementId.AIM_BUTTON).scale * uiScale).coerceAtLeast(48.dp)
                     Surface(
                         modifier = Modifier
                             .size(aimSize)
@@ -446,21 +473,30 @@ fun CombatHudOverlay(
                         }
                     }
 
-                    // 12. JUMP_BUTTON
-                    val jumpSize = (58.dp * placement(HudElementId.JUMP_BUTTON).scale).coerceAtLeast(48.dp)
+                    // 12. JUMP_BUTTON (Tap = Jump · Long Hold 0.20s+ = Jetpack Propulsion)
+                    val jumpSize = (58.dp * placement(HudElementId.JUMP_BUTTON).scale * uiScale).coerceAtLeast(48.dp)
+                    var jumpPressActive by remember { mutableStateOf(false) }
                     Box(
                         modifier = Modifier
                             .size(jumpSize)
                             .clip(CircleShape)
-                            .background(SlateGlass)
+                            .background(if (jumpPressActive) SolarAmber.copy(alpha = 0.28f) else SlateGlass)
                             .pointerInput(Unit) {
                                 awaitEachGesture {
-                                    awaitFirstDown(requireUnconsumed = false)
+                                    val down = awaitFirstDown(requireUnconsumed = false)
+                                    val activeId = down.id
+                                    down.consume()
+                                    jumpPressActive = true
+                                    inputState.jumpHeld = true
                                     inputState.jumpPressed = true
                                     while (true) {
-                                        val ev = awaitPointerEvent()
-                                        if (ev.changes.all { !it.pressed }) break
+                                        val ev = awaitPointerEvent(PointerEventPass.Main)
+                                        val ch = ev.changes.firstOrNull { it.id == activeId } ?: break
+                                        ch.consume()
+                                        if (!ch.pressed) break
                                     }
+                                    jumpPressActive = false
+                                    inputState.jumpHeld = false
                                     inputState.jumpPressed = false
                                 }
                             }
@@ -468,7 +504,10 @@ fun CombatHudOverlay(
                         contentAlignment = Alignment.Center
                     ) {
                         Canvas(modifier = Modifier.fillMaxSize()) {
-                            drawCircle(color = TitaniumBorder, style = Stroke(width = 2.dp.toPx()))
+                            drawCircle(
+                                color = if (jumpPressActive) SolarAmber else TitaniumBorder,
+                                style = Stroke(width = 2.dp.toPx())
+                            )
                             drawArc(
                                 color = SolarAmber,
                                 startAngle = -90f,
@@ -479,27 +518,28 @@ fun CombatHudOverlay(
                         }
                         Icon(
                             imageVector = Icons.Filled.FlightTakeoff,
-                            contentDescription = "Jump and jet boost",
+                            contentDescription = "Tap to jump, hold for jet propulsion",
                             tint = SolarAmber,
                             modifier = Modifier.size(24.dp)
                         )
                     }
 
-                    // 13. FIRE_BUTTON
-                    val fireScale = placement(HudElementId.FIRE_BUTTON).scale
-                    val fireSize = (76.dp * fireScale).coerceAtLeast(48.dp)
+                    // 13. FIRE_BUTTON (Hold & Drag directly on Fire button to aim while shooting!)
+                    val fireScale = placement(HudElementId.FIRE_BUTTON).scale * uiScale
+                    val fireSize = (78.dp * fireScale).coerceAtLeast(54.dp)
                     var firingPressed by remember { mutableStateOf(false) }
                     Box(
                         modifier = Modifier
                             .size(fireSize)
                             .clip(CircleShape)
                             .background(
-                                if (firingPressed) CrimsonThreat.copy(alpha = 0.42f)
-                                else TacticalCyan.copy(alpha = 0.22f)
+                                if (firingPressed) CrimsonThreat.copy(alpha = 0.44f)
+                                else TacticalCyan.copy(alpha = 0.24f)
                             )
                             .pointerInput(hapticsEnabled) {
                                 awaitEachGesture {
                                     val down = awaitFirstDown(requireUnconsumed = false)
+                                    val activeId = down.id
                                     down.consume()
                                     firingPressed = true
                                     inputState.firing = true
@@ -507,9 +547,17 @@ fun CombatHudOverlay(
                                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     }
                                     while (true) {
-                                        val ev = awaitPointerEvent()
-                                        ev.changes.forEach { it.consume() }
-                                        if (ev.changes.all { !it.pressed }) break
+                                        val ev = awaitPointerEvent(PointerEventPass.Main)
+                                        val ch = ev.changes.firstOrNull { it.id == activeId } ?: break
+                                        if (!ch.pressed) {
+                                            ch.consume()
+                                            break
+                                        }
+                                        val delta = ch.positionChange()
+                                        if (delta != Offset.Zero) {
+                                            inputState.addLookDelta(delta.x, delta.y)
+                                        }
+                                        ch.consume()
                                     }
                                     firingPressed = false
                                     inputState.firing = false
@@ -519,14 +567,20 @@ fun CombatHudOverlay(
                         contentAlignment = Alignment.Center
                     ) {
                         Canvas(modifier = Modifier.fillMaxSize()) {
+                            val ringColor = if (firingPressed) CrimsonThreat else TacticalCyan
                             drawCircle(
-                                color = if (firingPressed) CrimsonThreat else TacticalCyan,
-                                style = Stroke(width = 2.5.dp.toPx())
+                                color = ringColor,
+                                style = Stroke(width = 2.6.dp.toPx())
+                            )
+                            drawCircle(
+                                color = ringColor.copy(alpha = 0.35f),
+                                radius = size.minDimension * 0.38f,
+                                style = Stroke(width = 1.2.dp.toPx())
                             )
                         }
                         Icon(
                             imageVector = Icons.Filled.GpsFixed,
-                            contentDescription = "Fire weapon",
+                            contentDescription = "Fire and drag to aim",
                             tint = if (firingPressed) CrimsonThreat else TextPrimary,
                             modifier = Modifier.size((34.dp * fireScale).coerceAtLeast(24.dp))
                         )
@@ -589,6 +643,12 @@ private fun ModeScoreboardCard(hud: HudState) {
                     StatCell("TIME", timeStr, TextPrimary)
                     StatCell("SCORE", hud.score.toString(), SolarAmber)
                 }
+                GameMode.BATTLE_ROYALE -> {
+                    StatCell("ALIVE", hud.brAliveCount.toString(), if (hud.brAliveCount <= 3) SolarAmber else ShieldEmerald)
+                    StatCell("ZONE", "P${hud.brZonePhase}", if (hud.brOutsideZone) CrimsonThreat else TacticalCyan)
+                    StatCell("ELIMS", hud.eliminations.toString(), TextPrimary)
+                    StatCell("TIME", timeStr, SolarAmber)
+                }
                 GameMode.SURVIVAL -> {
                     StatCell("WAVE", hud.wave.toString().padStart(2, '0'), TacticalCyan)
                     StatCell("HOSTILES", hud.activeEnemiesCount.toString(), CrimsonThreat)
@@ -607,6 +667,8 @@ private fun ModeScoreboardCard(hud: HudState) {
 
 @Composable
 private fun PhaseOverlayBanner(hud: HudState, modifier: Modifier = Modifier) {
+    val isZoneWarning = hud.brOutsideZone && hud.matchPhase == MatchPhase.ACTIVE_MATCH && hud.playerRespawnTimerSec <= 0.05f
+    val isInteraction = hud.interactionNotice.isNotBlank() && hud.matchPhase == MatchPhase.ACTIVE_MATCH && !isZoneWarning && hud.playerRespawnTimerSec <= 0.05f
     val message: String? = when {
         hud.matchPhase == MatchPhase.PREPARATION -> "DEPLOYING · ${hud.gameMode.displayName.uppercase()}"
         hud.matchPhase == MatchPhase.COUNTDOWN -> "MATCH STARTS IN ${hud.countdownSec.coerceAtLeast(1)}"
@@ -614,19 +676,31 @@ private fun PhaseOverlayBanner(hud: HudState, modifier: Modifier = Modifier) {
         hud.matchPhase == MatchPhase.MATCH_COMPLETED -> "MATCH COMPLETE"
         hud.playerRespawnTimerSec > 0.05f -> "RESPAWNING IN ${String.format("%.1f", hud.playerRespawnTimerSec)}S"
         hud.gameMode == GameMode.TEAM_ELIMINATION && hud.playerLives == 0 -> "ELIMINATED · ROUND IN PROGRESS"
+        isZoneWarning -> "OUTSIDE SAFE ZONE · RETURN NOW"
+        isInteraction -> hud.interactionNotice.uppercase()
         else -> null
     }
     if (message != null) {
+        val accent = when {
+            isZoneWarning -> CrimsonThreat
+            isInteraction -> ShieldEmerald
+            else -> TacticalCyan
+        }
+        val tag = when {
+            isZoneWarning -> "br_zone_warning"
+            isInteraction -> "interaction_notice_banner"
+            else -> "phase_banner"
+        }
         Surface(
-            modifier = modifier,
+            modifier = modifier.testTag(tag),
             shape = RoundedCornerShape(10.dp),
             color = SlateGlass,
-            border = BorderStroke(1.dp, TacticalCyan)
+            border = BorderStroke(1.2.dp, accent)
         ) {
             Text(
                 text = message,
                 style = MaterialTheme.typography.titleMedium,
-                color = TacticalCyan,
+                color = accent,
                 modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp)
             )
         }
@@ -737,11 +811,28 @@ private fun TacticalRadar(hud: HudState, sizeDp: Dp = 94.dp) {
                 drawCircle(color = zColor, radius = 4.5.dp.toPx(), center = Offset(zx, zy), style = Stroke(1.6.dp.toPx()))
             }
 
+            // Battle Royale shrinking safe-zone ring
+            if (hud.brActive) {
+                val zoneCx = c.x + hud.brZoneRelX * rad
+                val zoneCy = c.y + hud.brZoneRelZ * rad
+                val zoneRad = (hud.brZoneRelRadius * rad).coerceAtLeast(3f)
+                drawCircle(
+                    color = if (hud.brOutsideZone) CrimsonThreat else TacticalCyan,
+                    radius = zoneRad,
+                    center = Offset(zoneCx, zoneCy),
+                    style = Stroke(width = 1.8.dp.toPx())
+                )
+            }
+
             // Player dot
             drawCircle(color = TacticalCyan, radius = 3.5.dp.toPx(), center = c)
 
             // Team-colored bot blips
-            val myTeam = if (hud.gameMode == GameMode.FREE_FOR_ALL) TeamSide.NONE else TeamSide.BLUE
+            val myTeam = if (hud.gameMode == GameMode.FREE_FOR_ALL || hud.gameMode == GameMode.BATTLE_ROYALE) {
+                TeamSide.NONE
+            } else {
+                TeamSide.BLUE
+            }
             for (blip in hud.radarBlips) {
                 val bx = c.x + blip.relX * rad
                 val by = c.y + blip.relZ * rad
@@ -753,19 +844,134 @@ private fun TacticalRadar(hud: HudState, sizeDp: Dp = 94.dp) {
 }
 
 @Composable
-private fun CrosshairReticle(hud: HudState, modifier: Modifier = Modifier) {
-    Canvas(modifier = modifier.size(56.dp)) {
-        val c = Offset(size.width * 0.5f, size.height * 0.5f)
-        val gap = if (hud.isAiming) 5.dp.toPx() else if (hud.isCrouching) 6.5.dp.toPx() else 9.dp.toPx()
-        val len = 6.dp.toPx()
-        val color = if (hud.isAiming) TacticalCyan else TextPrimary.copy(alpha = 0.85f)
-        val stroke = 1.8.dp.toPx()
+private fun EnemyHeadBarsOverlay(markers: List<TargetMarkerBlip>) {
+    Layout(
+        modifier = Modifier.fillMaxSize(),
+        content = {
+            markers.forEach { m ->
+                val accent = when {
+                    !m.isEnemy -> TacticalCyan
+                    m.locked -> SolarAmber
+                    else -> CrimsonThreat
+                }
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(4.dp),
+                        color = ObsidianVoid.copy(alpha = 0.78f),
+                        border = BorderStroke(if (m.locked) 1.2.dp else 0.8.dp, accent.copy(alpha = 0.85f))
+                    ) {
+                        Text(
+                            text = if (m.isEnemy) "${m.label} · ${m.distanceMeters}M" else "ALLY",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = if (m.isEnemy) 9.sp else 8.sp,
+                                fontWeight = FontWeight.Bold
+                            ),
+                            color = accent,
+                            maxLines = 1,
+                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .width(if (m.isEnemy) 50.dp else 36.dp)
+                            .height(if (m.isEnemy) 5.dp else 4.dp)
+                            .clip(RoundedCornerShape(3.dp))
+                            .background(ObsidianVoid.copy(alpha = 0.88f))
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxHeight()
+                                .fillMaxWidth(m.hpFraction.coerceIn(0.03f, 1f))
+                                .background(
+                                    color = if (m.isEnemy) CrimsonThreat else TacticalCyan,
+                                    shape = RoundedCornerShape(3.dp)
+                                )
+                        )
+                    }
+                }
+            }
+        }
+    ) { measurables, constraints ->
+        val loose = constraints.copy(minWidth = 0, minHeight = 0)
+        val placeables = measurables.map { it.measure(loose) }
+        val w = constraints.maxWidth
+        val h = constraints.maxHeight
+        layout(w, h) {
+            placeables.forEachIndexed { idx, p ->
+                val m = markers[idx]
+                val cx = (m.screenX * w).roundToInt()
+                val cy = (m.screenY * h).roundToInt()
+                val x = (cx - p.width / 2).coerceIn(0, (w - p.width).coerceAtLeast(0))
+                val y = (cy - p.height).coerceIn(0, (h - p.height).coerceAtLeast(0))
+                p.placeRelative(x, y)
+            }
+        }
+    }
+}
 
-        drawCircle(color = color, radius = 1.8.dp.toPx(), center = c)
-        drawLine(color, Offset(c.x - gap - len, c.y), Offset(c.x - gap, c.y), stroke)
-        drawLine(color, Offset(c.x + gap, c.y), Offset(c.x + gap + len, c.y), stroke)
-        drawLine(color, Offset(c.x, c.y - gap - len), Offset(c.x, c.y - gap), stroke)
-        drawLine(color, Offset(c.x, c.y + gap), Offset(c.x, c.y + gap + len), stroke)
+@Composable
+private fun CrosshairReticle(hud: HudState, modifier: Modifier = Modifier) {
+    Canvas(modifier = modifier.size(88.dp)) {
+        val c = Offset(size.width * 0.5f, size.height * 0.5f)
+        val gap = when {
+            hud.isAiming -> 7.5.dp.toPx()
+            hud.isCrouching -> 10.dp.toPx()
+            hud.isSprinting -> 16.5.dp.toPx()
+            else -> 12.5.dp.toPx()
+        }
+        val len = 9.5.dp.toPx()
+        val color = when {
+            hud.hasAimAssistLock -> TacticalCyan
+            hud.isAiming -> TacticalCyan
+            else -> TextPrimary.copy(alpha = 0.90f)
+        }
+        val stroke = 2.0.dp.toPx()
+
+        // Outer sci-fi curved side wing brackets
+        val arcR = 25.dp.toPx()
+        val arcColor = if (hud.hasAimAssistLock) SolarAmber.copy(alpha = 0.88f) else color.copy(alpha = 0.42f)
+        drawArc(
+            color = arcColor,
+            startAngle = -30f,
+            sweepAngle = 60f,
+            useCenter = false,
+            topLeft = Offset(c.x - arcR, c.y - arcR),
+            size = Size(arcR * 2f, arcR * 2f),
+            style = Stroke(width = 1.6.dp.toPx(), cap = StrokeCap.Round)
+        )
+        drawArc(
+            color = arcColor,
+            startAngle = 150f,
+            sweepAngle = 60f,
+            useCenter = false,
+            topLeft = Offset(c.x - arcR, c.y - arcR),
+            size = Size(arcR * 2f, arcR * 2f),
+            style = Stroke(width = 1.6.dp.toPx(), cap = StrokeCap.Round)
+        )
+
+        // Precision center pip & Aim Assist lock ring
+        drawCircle(
+            color = if (hud.hasAimAssistLock) SolarAmber else color,
+            radius = if (hud.hasAimAssistLock) 2.6.dp.toPx() else 2.0.dp.toPx(),
+            center = c
+        )
+        if (hud.hasAimAssistLock) {
+            drawCircle(
+                color = TacticalCyan.copy(alpha = 0.72f),
+                radius = 7.dp.toPx(),
+                center = c,
+                style = Stroke(width = 1.3.dp.toPx())
+            )
+        }
+
+        // Wider 4-way tactical crosshair ticks
+        drawLine(color, Offset(c.x - gap - len, c.y), Offset(c.x - gap, c.y), stroke, cap = StrokeCap.Round)
+        drawLine(color, Offset(c.x + gap, c.y), Offset(c.x + gap + len, c.y), stroke, cap = StrokeCap.Round)
+        drawLine(color, Offset(c.x, c.y - gap - len), Offset(c.x, c.y - gap), stroke, cap = StrokeCap.Round)
+        drawLine(color, Offset(c.x, c.y + gap), Offset(c.x, c.y + gap + len), stroke, cap = StrokeCap.Round)
 
         if (hud.hitMarkerAlpha > 0.05f) {
             val hmColor = if (hud.hitMarkerAlpha > 0.65f) {
@@ -773,11 +979,11 @@ private fun CrosshairReticle(hud: HudState, modifier: Modifier = Modifier) {
             } else {
                 SolarAmber.copy(alpha = hud.hitMarkerAlpha)
             }
-            val d1 = 4.dp.toPx(); val d2 = (10f + 3f * hud.hitMarkerAlpha).dp.toPx()
-            drawLine(hmColor, Offset(c.x - d2, c.y - d2), Offset(c.x - d1, c.y - d1), 2.4.dp.toPx())
-            drawLine(hmColor, Offset(c.x + d1, c.y - d1), Offset(c.x + d2, c.y - d2), 2.4.dp.toPx())
-            drawLine(hmColor, Offset(c.x - d2, c.y + d2), Offset(c.x - d1, c.y + d1), 2.4.dp.toPx())
-            drawLine(hmColor, Offset(c.x + d1, c.y + d1), Offset(c.x + d2, c.y + d2), 2.4.dp.toPx())
+            val d1 = 5.dp.toPx(); val d2 = (12.5f + 4f * hud.hitMarkerAlpha).dp.toPx()
+            drawLine(hmColor, Offset(c.x - d2, c.y - d2), Offset(c.x - d1, c.y - d1), 2.5.dp.toPx(), cap = StrokeCap.Round)
+            drawLine(hmColor, Offset(c.x + d1, c.y - d1), Offset(c.x + d2, c.y - d2), 2.5.dp.toPx(), cap = StrokeCap.Round)
+            drawLine(hmColor, Offset(c.x - d2, c.y + d2), Offset(c.x - d1, c.y + d1), 2.5.dp.toPx(), cap = StrokeCap.Round)
+            drawLine(hmColor, Offset(c.x + d1, c.y + d1), Offset(c.x + d2, c.y + d2), 2.5.dp.toPx(), cap = StrokeCap.Round)
         }
 
         if (hud.isReloading) {
@@ -786,9 +992,9 @@ private fun CrosshairReticle(hud: HudState, modifier: Modifier = Modifier) {
                 startAngle = -90f,
                 sweepAngle = 360f * hud.reloadProgress,
                 useCenter = false,
-                topLeft = Offset(c.x - 18.dp.toPx(), c.y - 18.dp.toPx()),
-                size = Size(36.dp.toPx(), 36.dp.toPx()),
-                style = Stroke(width = 2.2.dp.toPx(), cap = StrokeCap.Round)
+                topLeft = Offset(c.x - 21.dp.toPx(), c.y - 21.dp.toPx()),
+                size = Size(42.dp.toPx(), 42.dp.toPx()),
+                style = Stroke(width = 2.4.dp.toPx(), cap = StrokeCap.Round)
             )
         }
     }

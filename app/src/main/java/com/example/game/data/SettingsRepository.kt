@@ -33,6 +33,7 @@ class SettingsRepository(private val context: Context) {
         val SKIN = stringPreferencesKey("operative_skin")
         val DIFFICULTY = stringPreferencesKey("difficulty")
         val BOT_COUNT = intPreferencesKey("bot_count")
+        val MATCH_DURATION_MIN = intPreferencesKey("match_duration_min")
         val TRAINING_MOVING = booleanPreferencesKey("training_moving")
         val QUALITY = stringPreferencesKey("quality")
         val TIME_PRESET = stringPreferencesKey("time_preset")
@@ -59,6 +60,7 @@ class SettingsRepository(private val context: Context) {
             prefs[Keys.SKIN] = updated.operativeSkin.name
             prefs[Keys.DIFFICULTY] = updated.difficulty.name
             prefs[Keys.BOT_COUNT] = updated.botCount.coerceIn(4, 14)
+            prefs[Keys.MATCH_DURATION_MIN] = updated.matchDurationMin.coerceIn(2, 20)
             prefs[Keys.TRAINING_MOVING] = updated.trainingMovingTargets
             prefs[Keys.QUALITY] = updated.quality.name
             prefs[Keys.TIME_PRESET] = updated.timePreset.name
@@ -88,6 +90,7 @@ class SettingsRepository(private val context: Context) {
         operativeSkin = enumOrDefault(prefs[Keys.SKIN], OperativeSkin.SOLDIER),
         difficulty = enumOrDefault(prefs[Keys.DIFFICULTY], BotDifficulty.NORMAL),
         botCount = (prefs[Keys.BOT_COUNT] ?: 8).coerceIn(4, 14),
+        matchDurationMin = (prefs[Keys.MATCH_DURATION_MIN] ?: 5).coerceIn(2, 20),
         trainingMovingTargets = prefs[Keys.TRAINING_MOVING] ?: true,
         quality = enumOrDefault(prefs[Keys.QUALITY], GraphicsQuality.BALANCED),
         timePreset = enumOrDefault(prefs[Keys.TIME_PRESET], TimePreset.DUSK),

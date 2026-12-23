@@ -88,13 +88,20 @@ class GameAudioManager(context: Context) {
     }
 
     fun playExplosion(distanceMeters: Float, isHeavy: Boolean = false) {
-        val att = (1f - (distanceMeters / 120f)).coerceIn(0.08f, 1f)
-        val vol = att * 0.95f
+        val att = (1f - (distanceMeters / 120f)).coerceIn(0.10f, 1f)
+        val vol = (att * (if (isHeavy) 1.0f else 0.94f)).coerceIn(0f, 1f)
         val id = if (isHeavy) idFlashbang else idExplosion
-        playRaw(id, vol, vol, rateJitter = 0.06f, priority = 2)
+        playRaw(id, vol, vol, rateJitter = 0.06f, priority = 3)
         if (isHeavy) {
-            playRaw(idExplosion, vol * 0.75f, vol * 0.75f, rateJitter = 0.05f, priority = 2)
+            playRaw(idExplosion, (vol * 0.85f).coerceIn(0f, 1f), (vol * 0.85f).coerceIn(0f, 1f), rateJitter = 0.05f, priority = 3)
         }
+    }
+
+    fun playBulletImpact(distanceMeters: Float) {
+        val att = (1f - (distanceMeters / 55f)).coerceIn(0f, 1f)
+        if (att <= 0.06f) return
+        val vol = att * att * 0.42f
+        playRaw(idHitMetal, vol, vol, baseRate = 1.18f, rateJitter = 0.10f, priority = 0)
     }
 
     fun playHitConfirm(isArmorOrVehicle: Boolean) {
@@ -108,8 +115,33 @@ class GameAudioManager(context: Context) {
     }
 
     fun playFootstep(isSprint: Boolean) {
-        val vol = if (isSprint) 0.36f else 0.24f
+        val vol = if (isSprint) 0.40f else 0.28f
         playRaw(idFootstep, vol, vol, baseRate = if (isSprint) 1.08f else 0.94f, rateJitter = 0.06f, priority = 0)
+    }
+
+    fun playMechStep(distanceMeters: Float, isHeavyMech: Boolean) {
+        val maxRange = if (isHeavyMech) 46f else 32f
+        val att = (1f - (distanceMeters / maxRange)).coerceIn(0f, 1f)
+        if (att <= 0.06f) return
+        val vol = att * att * (if (isHeavyMech) 0.56f else 0.36f)
+        playRaw(idFootstep, vol, vol, baseRate = if (isHeavyMech) 0.62f else 0.78f, rateJitter = 0.04f, priority = 0)
+        if (isHeavyMech) {
+            playRaw(idHitMetal, vol * 0.42f, vol * 0.42f, baseRate = 0.65f, rateJitter = 0.04f, priority = 0)
+        }
+    }
+
+    fun playMechServo(distanceMeters: Float) {
+        val att = (1f - (distanceMeters / 36f)).coerceIn(0f, 1f)
+        if (att <= 0.08f) return
+        val vol = att * att * 0.38f
+        playRaw(idRailReload, vol, vol, baseRate = 0.72f, rateJitter = 0.05f, priority = 0)
+    }
+
+    fun playMechDestruction(distanceMeters: Float) {
+        val att = (1f - (distanceMeters / 85f)).coerceIn(0.08f, 1f)
+        val vol = att * 0.78f
+        playRaw(idHitMetal, vol, vol, baseRate = 0.68f, rateJitter = 0.06f, priority = 1)
+        playRaw(idExplosion, vol * 0.65f, vol * 0.65f, baseRate = 0.88f, rateJitter = 0.05f, priority = 1)
     }
 
     fun playUiClick() {

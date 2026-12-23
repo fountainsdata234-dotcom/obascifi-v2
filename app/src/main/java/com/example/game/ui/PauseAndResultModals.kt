@@ -4,7 +4,10 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -33,6 +36,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.game.model.GameMode
 import com.example.game.model.GameSettings
@@ -50,6 +54,7 @@ import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
 import com.example.ui.theme.TitaniumBorder
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun PauseSettingsModal(
     settings: GameSettings,
@@ -66,41 +71,43 @@ fun PauseSettingsModal(
     onRedeploy: () -> Unit,
     onSectorSelect: () -> Unit
 ) {
-    Box(
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
             .background(ObsidianVoid.copy(alpha = 0.80f))
             .windowInsetsPadding(WindowInsets.safeDrawing)
-            .padding(20.dp),
+            .padding(14.dp),
         contentAlignment = Alignment.Center
     ) {
+        val compact = maxWidth < 560.dp
         Surface(
             modifier = Modifier
                 .widthIn(max = 680.dp)
-                .fillMaxWidth(),
+                .fillMaxWidth(if (compact) 0.96f else 0.90f),
             shape = RoundedCornerShape(16.dp),
             color = SlateSurface,
             border = BorderStroke(1.2.dp, TitaniumBorder)
         ) {
             Column(
                 modifier = Modifier
-                    .padding(20.dp)
+                    .padding(if (compact) 14.dp else 20.dp)
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Row(
+                FlowRow(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Text(
                         text = "TACTICAL SETTINGS",
                         style = MaterialTheme.typography.headlineMedium,
-                        color = TextPrimary
+                        color = TextPrimary,
+                        modifier = Modifier.align(Alignment.CenterVertically)
                     )
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         if (settings.gameMode == GameMode.TRAINING) {
                             Row(
@@ -170,112 +177,199 @@ fun PauseSettingsModal(
                     onClickIndex = { onSelectWeather(WeatherMode.entries[it]) }
                 )
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(16.dp)
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text("LOOK SENSITIVITY", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
-                            Text(
-                                text = "${String.format("%.1f", settings.lookSensitivity)}x",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = TacticalCyan
-                            )
-                        }
-                        Slider(
-                            value = settings.lookSensitivity,
-                            onValueChange = onSensitivityChange,
-                            valueRange = 0.4f..2.2f,
-                            colors = SliderDefaults.colors(
-                                thumbColor = TacticalCyan,
-                                activeTrackColor = TacticalCyan
-                            )
-                        )
+                if (compact) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        SensitivitySliderBlock(settings.lookSensitivity, onSensitivityChange, Modifier.fillMaxWidth())
+                        VolumeSliderBlock(settings.sfxVolume, settings.soundEnabled, onSfxVolumeChange, Modifier.fillMaxWidth())
                     }
-
-                    Column(modifier = Modifier.weight(1f)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text("SFX VOLUME", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
-                            Text(
-                                text = "${(settings.sfxVolume * 100).toInt()}%",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = ShieldEmerald
-                            )
-                        }
-                        Slider(
-                            value = settings.sfxVolume,
-                            onValueChange = onSfxVolumeChange,
-                            enabled = settings.soundEnabled,
-                            valueRange = 0f..1f,
-                            colors = SliderDefaults.colors(
-                                thumbColor = ShieldEmerald,
-                                activeTrackColor = ShieldEmerald
-                            )
-                        )
+                } else {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(16.dp)
+                    ) {
+                        SensitivitySliderBlock(settings.lookSensitivity, onSensitivityChange, Modifier.weight(1f))
+                        VolumeSliderBlock(settings.sfxVolume, settings.soundEnabled, onSfxVolumeChange, Modifier.weight(1f))
                     }
                 }
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    OutlinedButton(
-                        onClick = onOpenHudEditor,
-                        modifier = Modifier
-                            .weight(1.1f)
-                            .height(48.dp)
-                            .testTag("pause_customize_hud_button"),
-                        shape = RoundedCornerShape(8.dp),
-                        border = BorderStroke(1.dp, TacticalCyan.copy(alpha = 0.7f))
-                    ) {
-                        Text("EDIT HUD", style = MaterialTheme.typography.labelLarge, color = TacticalCyan)
+                if (compact) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = onOpenHudEditor,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("pause_customize_hud_button"),
+                                shape = RoundedCornerShape(8.dp),
+                                border = BorderStroke(1.dp, TacticalCyan.copy(alpha = 0.7f))
+                            ) {
+                                Text("EDIT HUD", style = MaterialTheme.typography.labelLarge, color = TacticalCyan, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            OutlinedButton(
+                                onClick = onSectorSelect,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("change_sector_button"),
+                                shape = RoundedCornerShape(8.dp),
+                                border = BorderStroke(1.dp, TitaniumBorder)
+                            ) {
+                                Text("MENU", style = MaterialTheme.typography.labelLarge, color = TextSecondary, maxLines = 1)
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = onRedeploy,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("redeploy_button"),
+                                shape = RoundedCornerShape(8.dp),
+                                border = BorderStroke(1.dp, SolarAmber)
+                            ) {
+                                Text("RESTART", style = MaterialTheme.typography.labelLarge, color = SolarAmber, maxLines = 1)
+                            }
+                            Button(
+                                onClick = onResume,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("resume_button"),
+                                shape = RoundedCornerShape(8.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = TacticalCyan,
+                                    contentColor = ObsidianVoid
+                                )
+                            ) {
+                                Text("RESUME", style = MaterialTheme.typography.labelLarge, maxLines = 1)
+                            }
+                        }
                     }
-                    OutlinedButton(
-                        onClick = onSectorSelect,
-                        modifier = Modifier
-                            .weight(0.9f)
-                            .height(48.dp)
-                            .testTag("change_sector_button"),
-                        shape = RoundedCornerShape(8.dp),
-                        border = BorderStroke(1.dp, TitaniumBorder)
+                } else {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Text("MENU", style = MaterialTheme.typography.labelLarge, color = TextSecondary)
-                    }
-                    OutlinedButton(
-                        onClick = onRedeploy,
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(48.dp)
-                            .testTag("redeploy_button"),
-                        shape = RoundedCornerShape(8.dp),
-                        border = BorderStroke(1.dp, SolarAmber)
-                    ) {
-                        Text("RESTART", style = MaterialTheme.typography.labelLarge, color = SolarAmber)
-                    }
-                    Button(
-                        onClick = onResume,
-                        modifier = Modifier
-                            .weight(1.2f)
-                            .height(48.dp)
-                            .testTag("resume_button"),
-                        shape = RoundedCornerShape(8.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = TacticalCyan,
-                            contentColor = ObsidianVoid
-                        )
-                    ) {
-                        Text("RESUME", style = MaterialTheme.typography.labelLarge)
+                        OutlinedButton(
+                            onClick = onOpenHudEditor,
+                            modifier = Modifier
+                                .weight(1.1f)
+                                .height(48.dp)
+                                .testTag("pause_customize_hud_button"),
+                            shape = RoundedCornerShape(8.dp),
+                            border = BorderStroke(1.dp, TacticalCyan.copy(alpha = 0.7f))
+                        ) {
+                            Text("EDIT HUD", style = MaterialTheme.typography.labelLarge, color = TacticalCyan, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        OutlinedButton(
+                            onClick = onSectorSelect,
+                            modifier = Modifier
+                                .weight(0.9f)
+                                .height(48.dp)
+                                .testTag("change_sector_button"),
+                            shape = RoundedCornerShape(8.dp),
+                            border = BorderStroke(1.dp, TitaniumBorder)
+                        ) {
+                            Text("MENU", style = MaterialTheme.typography.labelLarge, color = TextSecondary, maxLines = 1)
+                        }
+                        OutlinedButton(
+                            onClick = onRedeploy,
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("redeploy_button"),
+                            shape = RoundedCornerShape(8.dp),
+                            border = BorderStroke(1.dp, SolarAmber)
+                        ) {
+                            Text("RESTART", style = MaterialTheme.typography.labelLarge, color = SolarAmber, maxLines = 1)
+                        }
+                        Button(
+                            onClick = onResume,
+                            modifier = Modifier
+                                .weight(1.2f)
+                                .height(48.dp)
+                                .testTag("resume_button"),
+                            shape = RoundedCornerShape(8.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = TacticalCyan,
+                                contentColor = ObsidianVoid
+                            )
+                        ) {
+                            Text("RESUME", style = MaterialTheme.typography.labelLarge, maxLines = 1)
+                        }
                     }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun SensitivitySliderBlock(
+    value: Float,
+    onChange: (Float) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Column(modifier = modifier) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text("LOOK SENSITIVITY", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+            Text(
+                text = "${String.format("%.1f", value)}x",
+                style = MaterialTheme.typography.labelSmall,
+                color = TacticalCyan
+            )
+        }
+        Slider(
+            value = value,
+            onValueChange = onChange,
+            valueRange = 0.4f..2.2f,
+            colors = SliderDefaults.colors(
+                thumbColor = TacticalCyan,
+                activeTrackColor = TacticalCyan
+            )
+        )
+    }
+}
+
+@Composable
+private fun VolumeSliderBlock(
+    value: Float,
+    enabled: Boolean,
+    onChange: (Float) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Column(modifier = modifier) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text("SFX VOLUME", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+            Text(
+                text = "${(value * 100).toInt()}%",
+                style = MaterialTheme.typography.labelSmall,
+                color = ShieldEmerald
+            )
+        }
+        Slider(
+            value = value,
+            onValueChange = onChange,
+            enabled = enabled,
+            valueRange = 0f..1f,
+            colors = SliderDefaults.colors(
+                thumbColor = ShieldEmerald,
+                activeTrackColor = ShieldEmerald
+            )
+        )
     }
 }
 

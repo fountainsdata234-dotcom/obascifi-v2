@@ -7,9 +7,9 @@ import kotlin.math.sqrt
 
 class WorldNavGraph {
     companion object {
-        const val GRID_SIZE = 28
-        const val CELL_SIZE = 15.0f
-        const val ORIGIN = -210.0f // 28 * 15 = 420m (-210..+210)
+        const val GRID_SIZE = 30
+        const val CELL_SIZE = 19.6f
+        const val ORIGIN = -294.0f // 30 * 19.6 = 588m (-294..+294)
         const val TOTAL_NODES = GRID_SIZE * GRID_SIZE
     }
 
@@ -25,7 +25,7 @@ class WorldNavGraph {
     private val rawPath = IntArray(TOTAL_NODES)
 
     fun rebuild(colliders: List<BoxCollider>) {
-        val margin = 1.15f
+        val margin = 3.25f
         for (gx in 0 until GRID_SIZE) {
             val wx = cellCenter(gx)
             for (gz in 0 until GRID_SIZE) {
@@ -35,9 +35,9 @@ class WorldNavGraph {
                 var blocked = gy > 9.5f // Steep boundary mountains unwalkable
                 if (!blocked) {
                     for (c in colliders) {
-                        if (gy + 1.8f >= c.minY && gy <= c.maxY - 0.3f) {
-                            if (wx >= c.minX - margin && wx <= c.maxX + margin &&
-                                wz >= c.minZ - margin && wz <= c.maxZ + margin
+                        if (gy + 1.85f >= c.minY && c.maxY > gy + 0.45f) {
+                            if (wx + margin >= c.minX && wx - margin <= c.maxX &&
+                                wz + margin >= c.minZ && wz - margin <= c.maxZ
                             ) {
                                 blocked = true
                                 break
@@ -89,7 +89,7 @@ class WorldNavGraph {
 
         var found = false
         var expansions = 0
-        while (openCount > 0 && expansions < 280) {
+        while (openCount > 0 && expansions < 360) {
             expansions++
             var bestPos = 0
             var bestF = fScore[openList[0]]
@@ -165,7 +165,8 @@ class WorldNavGraph {
     fun findNearestCover(
         botX: Float, botZ: Float,
         threatX: Float, threatZ: Float,
-        colliders: List<BoxCollider>
+        colliders: List<BoxCollider>,
+        sectorBounds: SectorBounds? = null
     ): Pair<Float, Float>? {
         var bestScore = 1e9f
         var bestX = botX
@@ -193,7 +194,13 @@ class WorldNavGraph {
             for (k in 0 until 4) {
                 val px = candidatesX[k]
                 val pz = candidatesZ[k]
-                if (abs(px) > 205f || abs(pz) > 205f) continue
+                val inside = if (sectorBounds != null) {
+                    sectorBounds.contains(px, pz, margin = 2.5f)
+                } else {
+                    val bound = WorldConstants.PLAYABLE_HALF_SIZE
+                    abs(px) <= bound && abs(pz) <= bound
+                }
+                if (!inside) continue
                 val py = TerrainSampler.getGroundHeight(px, pz) + 1.3f
                 // Good cover blocks LOS to threat!
                 if (!hasLineOfSight(px, py, pz, threatX, threatY, threatZ, colliders)) {

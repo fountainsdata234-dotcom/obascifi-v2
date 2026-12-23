@@ -23,81 +23,116 @@ data class TerrainChunk(
     val mesh: GpuMesh
 )
 
-object WorldConstants {
-    const val WORLD_HALF_SIZE = 260f
-    const val CHUNK_GRID = 4
-    const val CHUNK_SIZE = (WORLD_HALF_SIZE * 2f) / CHUNK_GRID // 130m
+data class SectorBounds(
+    val minX: Float,
+    val maxX: Float,
+    val minZ: Float,
+    val maxZ: Float
+) {
+    val centerX: Float get() = (minX + maxX) * 0.5f
+    val centerZ: Float get() = (minZ + maxZ) * 0.5f
+    val halfSpanX: Float get() = (maxX - minX) * 0.5f
+    val halfSpanZ: Float get() = (maxZ - minZ) * 0.5f
+    val minHalfSpan: Float get() = min(halfSpanX, halfSpanZ)
 
-    const val PYRAMID_CX = 145f
-    const val PYRAMID_CZ = -135f
-    const val PYRAMID_HALF_BASE = 36f
+    fun clampX(x: Float, margin: Float = 0f): Float = x.coerceIn(minX + margin, maxX - margin)
+    fun clampZ(z: Float, margin: Float = 0f): Float = z.coerceIn(minZ + margin, maxZ - margin)
+    fun contains(x: Float, z: Float, margin: Float = 0f): Boolean =
+        x in (minX + margin)..(maxX - margin) && z in (minZ + margin)..(maxZ - margin)
+}
+
+object WorldConstants {
+    const val WORLD_HALF_SIZE = 340f
+    const val PLAYABLE_HALF_SIZE = 286f
+    const val CHUNK_GRID = 4
+    const val CHUNK_SIZE = (WORLD_HALF_SIZE * 2f) / CHUNK_GRID // 170m
+
+    const val LAB_FACILITY_CX = 195f
+    const val LAB_FACILITY_CZ = -195f
+
+    const val INDUSTRY_CX = -195f
+    const val INDUSTRY_CZ = 195f
+
+    const val VILLAGE_CX = 195f
+    const val VILLAGE_CZ = 195f
+
+    val METROPOLIS_BOUNDS = SectorBounds(minX = -132f, maxX = 68f, minZ = -132f, maxZ = 68f)
+    val MEGA_LAB_BOUNDS = SectorBounds(minX = 124f, maxX = 266f, minZ = -266f, maxZ = -124f)
+    val INDUSTRY_BOUNDS = SectorBounds(minX = -266f, maxX = -124f, minZ = 124f, maxZ = 266f)
+    val VILLAGE_BOUNDS = SectorBounds(minX = 124f, maxX = 266f, minZ = 124f, maxZ = 266f)
+
+    fun boundsFor(sector: WorldSector): SectorBounds = when (sector) {
+        WorldSector.METROPOLIS -> METROPOLIS_BOUNDS
+        WorldSector.MEGA_LAB -> MEGA_LAB_BOUNDS
+        WorldSector.ABANDONED_INDUSTRY -> INDUSTRY_BOUNDS
+        WorldSector.WOODEN_VILLAGE -> VILLAGE_BOUNDS
+    }
 }
 
 object TerrainSampler {
 
     fun classifySector(x: Float, z: Float): WorldSector {
         return when {
-            x > 55f && z < 35f -> WorldSector.PYRAMID
-            x > 35f && z >= 35f -> WorldSector.DESERT
-            x <= -35f && z >= 35f -> WorldSector.INDUSTRIAL
+            x >= 100f && z < 80f -> WorldSector.MEGA_LAB
+            x >= 95f && z >= 80f -> WorldSector.WOODEN_VILLAGE
+            x <= -95f && z >= 85f -> WorldSector.ABANDONED_INDUSTRY
             else -> WorldSector.METROPOLIS
         }
     }
 
     fun getGroundHeight(x: Float, z: Float): Float {
-        // Pyramid grand entry ramp & interior sanctum floor
-        val dxP = x - WorldConstants.PYRAMID_CX
-        val dzP = z - WorldConstants.PYRAMID_CZ
-        // Interior chamber: x in [127..163], z in [-153..-117] -> elevated stone floor y = 3.2m
-        if (abs(dxP) <= 17f && abs(dzP) <= 17f) {
-            return 3.2f
+        // 1. Flat Metropolis urban district & avenues (sealed inside [-132, 68])
+        val cityMask = smoothBoxMask(x, z, -142f, 78f, -142f, 78f, 16f)
+
+        // 2. Wide flat titanium campus for Apex Mega Lab (Northeast sealed inside [124, 266] x [-266, -124])
+        val labMask = smoothBoxMask(x, z, 120f, 270f, -270f, -120f, 14f)
+
+        // 3. Weathered concrete apron for Abandoned Industry (Southwest sealed inside [-266, -124] x [124, 266])
+        val indMask = smoothBoxMask(x, z, -270f, -120f, 120f, 270f, 14f)
+
+        // 4. Gently leveled Village Commons & dirt crossroads inside rolling woodland valley (Southeast)
+        val villageCommonsMask = smoothBoxMask(x, z, 145f, 245f, 145f, 245f, 26f)
+        val villageLaneH = smoothBoxMask(x, z, 128f, 262f, 189f, 201f, 8f)
+        val villageLaneV = smoothBoxMask(x, z, 189f, 201f, 128f, 262f, 8f)
+        val villageFlat = max(villageCommonsMask * 0.85f, max(villageLaneH, villageLaneV))
+
+        // Natural rolling terrain relief outside flat complexes
+        var rollingH = (
+            sin(x * 0.038f + cos(z * 0.029f) * 1.2f) * 1.9f +
+            cos(z * 0.044f - sin(x * 0.026f) * 1.1f) * 1.6f +
+            sin((x + z) * 0.019f) * 1.7f
+        ) + 1.8f
+        rollingH = max(0f, rollingH)
+
+        // Towering cliff barriers completely separating all 4 arenas so sightlines never leak between biomes
+        var dividerRidge = 0f
+        if (x in 76f..118f && z in -290f..290f) {
+            val t = (1f - abs(x - 97f) / 21f).coerceIn(0f, 1f)
+            val jag = 0.84f + 0.16f * sin(z * 0.07f)
+            dividerRidge = max(dividerRidge, t * t * 52f * jag)
         }
-        // South entry corridor + monumental ramp: x in [139..151], z in [-117..-82]
-        if (abs(dxP) <= 6.5f && z >= WorldConstants.PYRAMID_CZ + 17f && z <= WorldConstants.PYRAMID_CZ + 54f) {
-            val t = ((WorldConstants.PYRAMID_CZ + 54f - z) / 37f).coerceIn(0f, 1f)
-            return 1.2f + t * 2.0f
+        if (z in 76f..118f && x in -290f..290f) {
+            val t = (1f - abs(z - 97f) / 21f).coerceIn(0f, 1f)
+            val jag = 0.84f + 0.16f * cos(x * 0.07f)
+            dividerRidge = max(dividerRidge, t * t * 52f * jag)
+        }
+        if (x in -118f..118f && z > 88f) {
+            val t = (1f - abs(x - 0f) / 118f).coerceIn(0f, 1f)
+            dividerRidge = max(dividerRidge, t * t * 44f)
         }
 
-        // Flat urban metropolis core & roads
-        val cityMask = smoothBoxMask(x, z, -125f, 55f, -125f, 55f, 22f)
-        // Industrial flat concrete apron
-        val indMask = smoothBoxMask(x, z, -185f, -45f, 55f, 185f, 20f)
-        // Pyramid plateau
-        val pyrMask = smoothBoxMask(x, z, 85f, 205f, -195f, -75f, 22f)
-
-        // Desert dunes outside flat zones
-        var duneH = (
-            sin(x * 0.045f + cos(z * 0.032f) * 1.4f) * 2.4f +
-            cos(z * 0.052f - sin(x * 0.028f) * 1.1f) * 1.9f +
-            sin((x + z) * 0.022f) * 2.2f
-        ) + 2.1f
-        duneH = max(0f, duneH)
-
-        // Desert East-West highway flattening (z around 115, x >= 30)
-        if (x > 25f && abs(z - 115f) < 14f) {
-            val t = ((abs(z - 115f) - 5.5f) / 8.5f).coerceIn(0f, 1f)
-            val smooth = t * t * (3f - 2f * t)
-            duneH *= smooth
-        }
-        // Desert North-South connector corridor flattening (x around 65, z in [-86..126])
-        if (z in -86f..126f && abs(x - 65f) < 14f) {
-            val t = ((abs(x - 65f) - 5.5f) / 8.5f).coerceIn(0f, 1f)
-            val smooth = t * t * (3f - 2f * t)
-            duneH *= smooth
-        }
-
-        // Distant perimeter mountain ring beyond 215m
+        // Tall perimeter mountain ring enclosing every sector's outer edge
         val edgeDist = max(abs(x), abs(z))
         var mountainH = 0f
-        if (edgeDist > 210f) {
-            val t = ((edgeDist - 210f) / 50f).coerceIn(0f, 1.2f)
-            val ridge = 0.65f + 0.35f * sin(x * 0.09f) * cos(z * 0.09f)
-            mountainH = t * t * 34f * ridge
+        if (edgeDist > 274f) {
+            val t = ((edgeDist - 274f) / 48f).coerceIn(0f, 1.35f)
+            val ridge = 0.72f + 0.28f * sin(x * 0.08f) * cos(z * 0.08f)
+            mountainH = t * t * 54f * ridge
         }
 
-        val flatten = max(cityMask, max(indMask, pyrMask))
-        val baseH = duneH * (1f - flatten) + pyrMask * 1.2f + indMask * 0.2f
-        return baseH + mountainH
+        val flatten = max(max(cityMask, labMask), max(indMask, villageFlat))
+        val baseH = rollingH * (1f - flatten) + labMask * 0.8f + indMask * 0.25f + villageFlat * 0.4f
+        return baseH + dividerRidge + mountainH
     }
 
     fun getSupportSurfaceHeight(
@@ -108,9 +143,9 @@ object TerrainSampler {
     ): Float {
         var support = getGroundHeight(x, z)
         for (c in colliders) {
-            if (x >= c.minX - 0.35f && x <= c.maxX + 0.35f &&
-                z >= c.minZ - 0.35f && z <= c.maxZ + 0.35f &&
-                c.maxY <= currentY + 0.65f && c.maxY > support
+            if (x >= c.minX - 0.15f && x <= c.maxX + 0.15f &&
+                z >= c.minZ - 0.15f && z <= c.maxZ + 0.15f &&
+                c.maxY <= currentY + 0.45f && c.maxY > support
             ) {
                 support = c.maxY
             }
@@ -125,9 +160,12 @@ object TerrainSampler {
         return onXRoad || onZRoad
     }
 
-    fun isDesertHighway(x: Float, z: Float): Boolean {
-        return (x in 52f..210f && abs(z - 115f) < 5.2f) ||
-               (z in -95f..122f && abs(x - 65f) < 5.2f)
+    fun isVillageDirtRoad(x: Float, z: Float): Boolean {
+        if (x !in 124f..266f || z !in 124f..266f) return false
+        val onNS = abs(x - WorldConstants.VILLAGE_CX) < 4.4f && z in 128f..262f
+        val onEW = abs(z - WorldConstants.VILLAGE_CZ) < 4.4f && x in 128f..262f
+        val inSquare = abs(x - WorldConstants.VILLAGE_CX) < 12f && abs(z - WorldConstants.VILLAGE_CZ) < 12f
+        return onNS || onEW || inSquare
     }
 
     private fun smoothBoxMask(
@@ -175,7 +213,6 @@ object TerrainChunkGenerator {
                 val z = minZ + iz * stepSize
                 val y = TerrainSampler.getGroundHeight(x, z)
 
-                // Central difference normal
                 val hL = TerrainSampler.getGroundHeight(x - eps, z)
                 val hR = TerrainSampler.getGroundHeight(x + eps, z)
                 val hD = TerrainSampler.getGroundHeight(x, z - eps)
@@ -211,16 +248,13 @@ object TerrainChunkGenerator {
     )
 
     private fun sampleGroundMaterial(x: Float, z: Float, y: Float, ny: Float): GroundMat {
-        // Distant rocky cliffs
-        if (y > 10f || ny < 0.82f) {
+        if (y > 9.5f || ny < 0.82f) {
             return GroundMat(0.24f, 0.22f, 0.21f, 0f, 0.72f)
         }
 
-        // Metropolis & desert highways
-        if (TerrainSampler.isMetropolisRoad(x, z) || TerrainSampler.isDesertHighway(x, z)) {
+        if (TerrainSampler.isMetropolisRoad(x, z)) {
             val isCenterStripe = (abs(x) < 0.35f || abs(x - 48f) < 0.35f || abs(x + 48f) < 0.35f ||
-                abs(z) < 0.35f || abs(z - 48f) < 0.35f || abs(z + 48f) < 0.35f ||
-                abs(z - 115f) < 0.35f || abs(x - 65f) < 0.35f)
+                abs(z) < 0.35f || abs(z - 48f) < 0.35f || abs(z + 48f) < 0.35f)
             return if (isCenterStripe && ((x.toInt() + z.toInt()) and 3) == 0) {
                 GroundMat(0.18f, 0.82f, 0.96f, 0.45f, 0.48f)
             } else {
@@ -231,38 +265,42 @@ object TerrainChunkGenerator {
         val sector = TerrainSampler.classifySector(x, z)
         return when (sector) {
             WorldSector.METROPOLIS -> {
-                // Park strips around x in [-36..-12], z in [-36..-12]
-                val isPark = (x in -38f..-10f && z in -38f..-10f) || (x in 12f..36f && z in 12f..36f)
+                val isPark = (x in -42f..-8f && z in -42f..-8f) ||
+                    (x in 8f..42f && z in 8f..42f) ||
+                    (x in -42f..-8f && z in 8f..42f) ||
+                    (x in 8f..42f && z in -42f..-8f)
                 if (isPark) {
-                    GroundMat(0.14f, 0.34f, 0.19f, 0f, 0.95f)
+                    GroundMat(0.15f, 0.39f, 0.16f, 0f, 0.95f)
                 } else {
-                    GroundMat(0.20f, 0.23f, 0.27f, 0f, 0.25f)
+                    GroundMat(0.18f, 0.21f, 0.24f, 0f, 0.45f)
                 }
             }
-            WorldSector.PYRAMID -> {
-                val dxP = abs(x - WorldConstants.PYRAMID_CX)
-                val dzP = abs(z - WorldConstants.PYRAMID_CZ)
-                if (dxP < 18f && dzP < 18f) {
-                    // Sanctum slate floor with cyan circuit inlay
-                    val ring = abs(max(dxP, dzP) - 9f) < 1.1f
-                    if (ring) GroundMat(0.15f, 0.88f, 1.0f, 0.7f, 0.25f)
-                    else GroundMat(0.14f, 0.16f, 0.21f, 0f, 0.25f)
-                } else {
-                    GroundMat(0.68f, 0.56f, 0.39f, 0f, 0.74f)
+            WorldSector.MEGA_LAB -> {
+                val dxL = abs(x - WorldConstants.LAB_FACILITY_CX)
+                val dzL = abs(z - WorldConstants.LAB_FACILITY_CZ)
+                val onConduit = (dxL < 1.2f && dzL < 64f) || (dzL < 1.2f && dxL < 64f) ||
+                    abs(max(dxL, dzL) - 24f) < 0.9f
+                when {
+                    onConduit -> GroundMat(0.18f, 0.88f, 0.98f, 0.65f, 0.35f)
+                    dxL < 68f && dzL < 68f -> GroundMat(0.24f, 0.27f, 0.31f, 0f, 0.38f)
+                    else -> GroundMat(0.21f, 0.26f, 0.24f, 0f, 0.78f)
                 }
             }
-            WorldSector.DESERT -> {
-                GroundMat(0.74f, 0.58f, 0.38f, 0f, 0.74f)
+            WorldSector.ABANDONED_INDUSTRY -> {
+                val mossNoise = sin(x * 0.14f) * cos(z * 0.13f)
+                val dxI = abs(x - WorldConstants.INDUSTRY_CX)
+                val dzI = abs(z - WorldConstants.INDUSTRY_CZ)
+                when {
+                    mossNoise > 0.36f -> GroundMat(0.19f, 0.31f, 0.16f, 0f, 0.90f)
+                    dxI < 58f && dzI < 58f -> GroundMat(0.21f, 0.21f, 0.20f, 0f, 0.56f)
+                    else -> GroundMat(0.26f, 0.22f, 0.18f, 0f, 0.68f)
+                }
             }
-            WorldSector.INDUSTRIAL -> {
-                // Helipad & industrial concrete apron
-                val inPad = x in -132f..-98f && z in 98f..132f
-                if (inPad) {
-                    val onCircle = abs(sqrt((x + 115f) * (x + 115f) + (z - 115f) * (z - 115f)) - 13f) < 1.1f
-                    if (onCircle) GroundMat(0.96f, 0.65f, 0.14f, 0.55f, 0.25f)
-                    else GroundMat(0.17f, 0.19f, 0.22f, 0f, 0.25f)
+            WorldSector.WOODEN_VILLAGE -> {
+                if (TerrainSampler.isVillageDirtRoad(x, z)) {
+                    GroundMat(0.45f, 0.33f, 0.20f, 0f, 0.88f)
                 } else {
-                    GroundMat(0.26f, 0.27f, 0.28f, 0f, 0.28f)
+                    GroundMat(0.19f, 0.45f, 0.16f, 0f, 0.95f)
                 }
             }
         }
